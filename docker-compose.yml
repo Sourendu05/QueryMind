@@ -1,0 +1,51 @@
+services:
+  db:
+    build: ./db
+    command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements"]
+    environment:
+      POSTGRES_PASSWORD: ${ADMIN_PASSWORD}
+      MONITOR_PASSWORD: ${MONITOR_PASSWORD}
+      CHANGE_PASSWORD: ${CHANGE_PASSWORD}
+      APP_PASSWORD: ${APP_PASSWORD}
+      AGENT_PASSWORD: ${AGENT_PASSWORD}
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 5s
+      retries: 30
+    restart: unless-stopped
+
+  api:
+    build: .
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
+    env_file: .env
+    environment:
+      DB_HOST: db
+      ADMIN_PASSWORD: ""
+    ports: ["127.0.0.1:8000:8000"]
+    depends_on:
+      db: { condition: service_healthy }
+    restart: unless-stopped
+
+  ui:
+    build: .
+    command: streamlit run ui/dashboard.py --server.port 8501 --server.address 0.0.0.0
+    environment:
+      API_URL: http://api:8000
+    ports: ["${UI_BIND:-127.0.0.1:8501}:8501"]
+    depends_on: [api]
+    restart: unless-stopped
+
+  tests:
+    build: .
+    profiles: ["test"]
+    command: pytest -v
+    env_file: .env
+    environment:
+      DB_HOST: db
+    depends_on:
+      db: { condition: service_healthy }
+
+volumes:
+  dbdata:
