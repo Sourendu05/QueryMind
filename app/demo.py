@@ -1,0 +1,101 @@
+"""Demo buttons for humans: make a lock wait, release it, reset. Never MCP tools.
+
+To make a lock wait: one connection (the blocker) changes order 1 and does not finish.
+A second one (the waiter) tries to change the same row, and has to wait.
+"""
+
+import threading
+import time
+
+import psycopg
+
+from app.benchmark import run_benchmark
+from app.db import connect
+
+SQL = "UPDATE orders SET status = status WHERE id = 1"  # changes nothing
+AUTO_RELEASE = "120s"
+MAX_WAIT = "3s"  # the longest a demo button waits for someone else's lock
+
+# Only one button may work at a time, and the two connections are remembered here.
+_one_at_a_time = threading.Lock()
+_blocker = None  # the connection that holds the lock
+_waiter = None   # the thread that waits for it
+
+
+class DemoBusy(Exception):
+    pass
+
+
+def _wait_for_lock(conn: psycopg.Connection) -> None:
+    """Runs in its own thread, so the API is not stuck while this waits."""
+    try:
+        conn.execute(SQL)
+        conn.rollback()
+    finally:
+        conn.close()
+
+
+def _start_blocker() -> psycopg.Connection:
+    conn = connect("app")
+    # PostgreSQL itself ends this idle session after 120s, even if the API stops.
+    conn.execute(f"SET idle_in_transaction_session_timeout = '{AUTO_RELEASE}'")
+    conn.execute(f"SET lock_timeout = '{MAX_WAIT}'")
+    conn.commit()
+    try:
+        conn.execute(SQL)  # no commit, so the row stays locked
+    except psycopg.errors.LockNotAvailable:
+        conn.close()
+        raise DemoBusy("order 1 is already locked by another session")
+    return conn
+
+
+def _wait_until_blocked(pid: int) -> None:
+    with connect("monitor", autocommit=True) as conn:
+        for _ in range(50):  # up to 5 seconds
+            row = conn.execute("SELECT cardinality(pg_blocking_pids(%s)) > 0", (pid,)).fetchone()
+            if row[0]:
+                return
+            time.sleep(0.1)
+
+
+def lock() -> dict:
+    global _blocker, _waiter
+    with _one_at_a_time:
+        if _waiter and _waiter.is_alive():
+            raise DemoBusy("the lock demo is already running")
+        _blocker = _start_blocker()
+
+        waiting = connect("app")
+        pid = waiting.info.backend_pid
+        _waiter = threading.Thread(target=_wait_for_lock, args=(waiting,), daemon=True)
+        _waiter.start()
+        _wait_until_blocked(pid)
+
+        return {"blocker_pid": _blocker.info.backend_pid, "waiter_pid": pid,
+                "auto_release": AUTO_RELEASE}
+
+
+def release() -> dict:
+    global _blocker, _waiter
+    with _one_at_a_time:
+        was_locked = bool(_waiter and _waiter.is_alive())
+        if _blocker:
+            _blocker.close()  # closing undoes its change, which frees the waiter
+        if _waiter:
+            _waiter.join(timeout=5)
+        _blocker = None
+        _waiter = None
+        return {"released": was_locked}
+
+
+def reset() -> dict:
+    """Remove the index and statistics, then run Q1 again so there is a slow query."""
+    release()  # first: a held lock would make removing the index wait
+    with connect("app", autocommit=True) as conn:
+        conn.execute(f"SET lock_timeout = '{MAX_WAIT}'")
+        try:
+            conn.execute("SELECT demo_reset()")
+        except psycopg.errors.LockNotAvailable:
+            raise DemoBusy("another session is using the orders table; try again")
+    baseline = run_benchmark("Q1")
+    return {"reset": True, "q1_median_ms": baseline.median_ms}

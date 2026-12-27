@@ -1,0 +1,223 @@
+"""The web API. Every endpoint except /health needs the X-API-Key header.
+
+There are two keys: a viewer may look and create cases; an approver may also approve,
+reject and use the demo buttons.
+"""
+
+import logging
+import secrets
+import threading
+import time
+from contextlib import asynccontextmanager
+
+import psycopg
+from fastapi import Depends, FastAPI, HTTPException, Query, Security
+from fastapi.security import APIKeyHeader
+from psycopg.rows import dict_row
+from pydantic import BaseModel, Field
+
+from app import cases, demo, executor
+from app.audit import audit
+from app.config import get_settings
+from app.db import connect
+from app.queries import CHANGES
+from app.redact import remove_literals
+from app.tables import create_tables
+
+MAX_NEW_CASES_PER_MINUTE = 10  # each new case is a paid model call
+
+
+@asynccontextmanager
+async def startup(app: FastAPI):
+    """The code before `yield` runs once, when the API starts."""
+    try:
+        create_tables()
+        cases.recover_unfinished_cases()
+    except psycopg.Error as error:
+        # Keep /health up: on a new server the database is set up after the API starts.
+        logging.warning("database not ready (%s). Run setup.sh, then restart the api.",
+                        type(error).__name__)
+    yield
+
+
+app = FastAPI(title="QueryMind", lifespan=startup)
+
+# This gives the "Authorize" button on the /docs page.
+api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
+
+
+# --- who is calling ----------------------------------------------------------
+
+def _matches(given: str | None, expected: str) -> bool:
+    # An empty key never matches. compare_digest does not leak how much was right.
+    if not given or not expected:
+        return False
+    return secrets.compare_digest(given.encode(), expected.encode())
+
+
+def any_user(key: str | None = Security(api_key_header)) -> str:
+    """Return "approver" or "viewer", or refuse with 401."""
+    settings = get_settings()
+    if _matches(key, settings.approver_api_key.get_secret_value()):
+        return "approver"
+    if _matches(key, settings.viewer_api_key.get_secret_value()):
+        return "viewer"
+    raise HTTPException(401, "missing or wrong API key")
+
+
+def approver_only(role: str = Depends(any_user)) -> str:
+    if role != "approver":
+        audit(None, "denied:approver_only", actor=role)
+        raise HTTPException(403, "only the approver can do this")
+    return role
+
+
+# --- what callers send -------------------------------------------------------
+
+class NewCase(BaseModel):
+    question: str = Field(min_length=3, max_length=500)
+
+
+class ChangeRequest(BaseModel):
+    sql: str = Field(min_length=1, max_length=5000)
+
+
+# --- cases -------------------------------------------------------------------
+# Endpoints are plain "def": the MCP client inside the workflow needs that.
+
+_recent_cases: list[float] = []
+_recent_cases_lock = threading.Lock()
+
+
+def count_new_case() -> None:
+    """Refuse with 429 when too many cases were created in the last minute."""
+    # shortcut: counted in this one process; share it if the API ever runs as several.
+    with _recent_cases_lock:
+        now = time.monotonic()
+        _recent_cases[:] = [t for t in _recent_cases if now - t < 60]
+        if len(_recent_cases) >= MAX_NEW_CASES_PER_MINUTE:
+            raise HTTPException(429, "too many new cases; wait a minute")
+        _recent_cases.append(now)
+
+
+@app.get("/health")
+def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.post("/cases", dependencies=[Depends(any_user)])
+def create_case(body: NewCase) -> dict:
+    count_new_case()
+    return cases.case_view(cases.start_case(body.question))
+
+
+@app.get("/cases/{case_id}", dependencies=[Depends(any_user)])
+def read_case(case_id: str) -> dict:
+    case = cases.get_case(case_id)
+    if not case:
+        raise HTTPException(404, "unknown case")
+    return cases.case_view(case)
+
+
+def _answer(case_id: str, decision: str) -> dict:
+    try:
+        case = cases.answer_case(case_id, decision)
+    except LookupError as error:
+        raise HTTPException(404, str(error))
+    except executor.Conflict as error:
+        raise HTTPException(409, str(error))
+    return cases.case_view(case)
+
+
+@app.post("/cases/{case_id}/approve", dependencies=[Depends(approver_only)])
+def approve(case_id: str) -> dict:
+    return _answer(case_id, "approved")
+
+
+@app.post("/cases/{case_id}/reject", dependencies=[Depends(approver_only)])
+def reject(case_id: str) -> dict:
+    return _answer(case_id, "rejected")
+
+
+@app.post("/changes/request")
+def request_change(body: ChangeRequest, role: str = Depends(any_user)) -> dict:
+    """Nothing is ever executed here. Changes run only through an approved case."""
+    for change in CHANGES.values():
+        if body.sql == change.sql:
+            audit(None, "change_request:allow_listed", {"change_id": change.id}, actor=role)
+            return {"change_id": change.id, "executed": False,
+                    "note": "create a case and have it approved"}
+    audit(None, "change_request:rejected",
+          {"sql": remove_literals(body.sql)[:500]}, actor=role)
+    raise HTTPException(403, "this statement is not allow-listed; nothing was run")
+
+
+# --- audit and metrics -------------------------------------------------------
+
+@app.get("/audit", dependencies=[Depends(any_user)])
+def read_audit(case_id: str | None = None, limit: int = Query(100, ge=1, le=500)) -> list[dict]:
+    """The newest audit lines first, for one case or for all."""
+    with connect("agent") as conn:
+        cursor = conn.cursor(row_factory=dict_row)
+        return cursor.execute(
+            "SELECT at, actor, event, case_id, detail FROM audit_log"
+            " WHERE %(case)s::text IS NULL OR case_id = %(case)s"
+            " ORDER BY id DESC LIMIT %(limit)s",
+            {"case": case_id, "limit": limit}).fetchall()
+
+
+@app.get("/metrics", dependencies=[Depends(any_user)])
+def metrics() -> dict:
+    """Totals: cases by status, tool calls, and model usage."""
+    with connect("agent") as conn:
+        cursor = conn.cursor(row_factory=dict_row)
+        case_rows = cursor.execute(
+            "SELECT status, count(*) AS n FROM cases GROUP BY status").fetchall()
+        tools = cursor.execute(
+            "SELECT tool, count(*) AS calls, count(*) FILTER (WHERE NOT ok) AS errors,"
+            " round(avg(duration_ms)::numeric, 2)::float AS avg_ms"
+            " FROM tool_metrics GROUP BY tool ORDER BY tool").fetchall()
+        model = cursor.execute(
+            "SELECT count(*) AS calls,"
+            " coalesce(sum((detail->>'input_tokens')::int), 0) AS input_tokens,"
+            " coalesce(sum((detail->>'output_tokens')::int), 0) AS output_tokens,"
+            " coalesce(sum((detail->>'cost_usd')::float), 0) AS estimated_cost_usd,"
+            " count(*) FILTER (WHERE detail->>'cost_usd' IS NULL) AS unpriced"
+            " FROM audit_log WHERE event = 'model_call'").fetchone()
+
+    # One call without a price means the total is unknown, not smaller.
+    if model.pop("unpriced"):
+        model["estimated_cost_usd"] = None
+    else:
+        model["estimated_cost_usd"] = round(model["estimated_cost_usd"], 6)
+
+    return {"cases": {row["status"]: row["n"] for row in case_rows},
+            "tools": tools,
+            "model": model}
+
+
+# --- demo buttons (for humans, never tools) ----------------------------------
+
+def _demo_button(name: str, action) -> dict:
+    """Run a demo action and write it to the audit log."""
+    try:
+        result = action()
+    except demo.DemoBusy as error:
+        raise HTTPException(409, str(error))
+    audit(None, f"demo:{name}", result, actor="approver")
+    return result
+
+
+@app.post("/demo/lock", dependencies=[Depends(approver_only)])
+def demo_lock() -> dict:
+    return _demo_button("lock", demo.lock)
+
+
+@app.post("/demo/release", dependencies=[Depends(approver_only)])
+def demo_release() -> dict:
+    return _demo_button("release", demo.release)
+
+
+@app.post("/demo/reset", dependencies=[Depends(approver_only)])
+def demo_reset() -> dict:
+    return _demo_button("reset", demo.reset)

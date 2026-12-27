@@ -3,3 +3,6 @@
 .env.*
 infra
 docs
+CLAUDE.md
+.claude
+**/__pycache__

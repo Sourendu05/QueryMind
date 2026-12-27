@@ -2,6 +2,7 @@
 -- Start clean, so this file can be run again at any time.
 DROP DATABASE IF EXISTS shopdb WITH (FORCE);
 DROP DATABASE IF EXISTS agentdb WITH (FORCE);
+DROP DATABASE IF EXISTS agentdb_test WITH (FORCE);
 DROP ROLE IF EXISTS sp08_monitor, sp08_change, sp08_app, sp08_agent;
 
 CREATE ROLE sp08_monitor LOGIN PASSWORD :'monitor_pw';
@@ -18,3 +19,4 @@ ALTER ROLE sp08_change  SET lock_timeout = '3s';
 
 CREATE DATABASE shopdb;
 CREATE DATABASE agentdb;
+CREATE DATABASE agentdb_test;  -- used only by the tests

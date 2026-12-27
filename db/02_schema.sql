@@ -9,6 +9,8 @@ CREATE TABLE orders (
   created_at timestamptz NOT NULL);
 
 -- PostgreSQL lets only a table's owner create an index on it.
+-- Limit of this design: an owner could give itself the revoked rights back. The real
+-- protection is that app/executor.py runs only the one fixed CREATE INDEX statement.
 GRANT CREATE ON SCHEMA public TO sp08_change;
 ALTER TABLE customers OWNER TO sp08_change;
 ALTER TABLE orders OWNER TO sp08_change;

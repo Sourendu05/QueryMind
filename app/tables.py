@@ -1,0 +1,67 @@
+"""All tables of the app's own database, created once when something starts.
+
+audit_log is not here: db/agentdb.sql creates it, so the app cannot change it.
+"""
+
+import time
+
+from langgraph.checkpoint.postgres import PostgresSaver
+from psycopg.rows import dict_row
+
+from app.config import get_settings
+from app.db import connect
+
+# Any fixed number. Whoever holds it in the database is the one creating tables.
+TABLES_LOCK = 8008
+
+
+def create_tables() -> None:
+    """Safe to run again: existing tables are left alone."""
+    dimensions = get_settings().embedding_dim
+    statements = [
+        # One row per case, with its current status.
+        """CREATE TABLE IF NOT EXISTS cases (
+             id text PRIMARY KEY,
+             status text NOT NULL,
+             updated_at timestamptz NOT NULL DEFAULT now())""",
+        # case_id is the primary key: one answer per case, so it is used only once.
+        """CREATE TABLE IF NOT EXISTS approvals (
+             case_id text PRIMARY KEY,
+             decision text NOT NULL,
+             action text NOT NULL,
+             target text NOT NULL,
+             sql_hash text NOT NULL,
+             approver text NOT NULL,
+             created_at timestamptz NOT NULL DEFAULT now(),
+             expires_at timestamptz NOT NULL,
+             used_at timestamptz)""",
+        # How long each tool took, and whether it failed.
+        """CREATE TABLE IF NOT EXISTS tool_metrics (
+             id bigserial PRIMARY KEY,
+             at timestamptz NOT NULL DEFAULT now(),
+             tool text NOT NULL,
+             duration_ms double precision NOT NULL,
+             ok boolean NOT NULL,
+             error text)""",
+        # Runbook text and its vector.
+        f"""CREATE TABLE IF NOT EXISTS runbook_chunks (
+             doc_id text,
+             chunk_no int,
+             version text NOT NULL,
+             model text NOT NULL,
+             text text NOT NULL,
+             embedding vector({dimensions}) NOT NULL,
+             ingested_at timestamptz NOT NULL,
+             PRIMARY KEY (doc_id, chunk_no))""",
+    ]
+    with connect("agent", autocommit=True) as conn:
+        # The API and a command can start together; only one may create tables at a time.
+        # Asking again and again avoids a deadlock that waiting inside SQL could cause.
+        while not conn.execute("SELECT pg_try_advisory_lock(%s)", (TABLES_LOCK,)).fetchone()[0]:
+            time.sleep(0.2)
+        for statement in statements:
+            conn.execute(statement)
+        # LangGraph makes its own checkpoint tables.
+        conn.row_factory = dict_row
+        PostgresSaver(conn).setup()
+    # Closing the connection frees the lock.

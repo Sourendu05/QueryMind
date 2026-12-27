@@ -1,0 +1,37 @@
+"""Settings read from environment variables. The admin password is never read."""
+
+import os
+from typing import Literal
+
+from pydantic import BaseModel, Field, SecretStr
+
+
+class Settings(BaseModel):
+    # Database. SecretStr keeps passwords and keys out of logs and error messages.
+    db_host: str = "db"
+    db_port: int = 5432
+    agent_database: str = "agentdb"  # the tests use agentdb_test instead
+    monitor_password: SecretStr = SecretStr("")
+    change_password: SecretStr = SecretStr("")
+    app_password: SecretStr = SecretStr("")
+    agent_password: SecretStr = SecretStr("")
+
+    # API keys for people who use the system.
+    viewer_api_key: SecretStr = SecretStr("")
+    approver_api_key: SecretStr = SecretStr("")
+
+    # AI model. "fake" works offline and is used by the tests.
+    llm_provider: Literal["gemini", "fake"] = "gemini"
+    google_api_key: SecretStr = SecretStr("")
+    gemini_model: str = "gemini-3.5-flash-lite"
+    embedding_model: str = "gemini-embedding-2"
+    embedding_dim: int = Field(768, gt=0, le=2000)
+
+
+def get_settings() -> Settings:
+    """Each setting comes from the environment variable with its name in capitals."""
+    values = {}
+    for name in Settings.model_fields:
+        if name.upper() in os.environ:
+            values[name] = os.environ[name.upper()]
+    return Settings(**values)

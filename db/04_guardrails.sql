@@ -20,10 +20,7 @@ REVOKE ALL ON FUNCTION demo_reset() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION demo_reset() TO sp08_app;
 
 \connect agentdb
-CREATE EXTENSION vector;
-CREATE TABLE audit_log (
-  id bigserial PRIMARY KEY, at timestamptz NOT NULL DEFAULT now(),
-  actor text NOT NULL, event text NOT NULL, case_id text, detail jsonb);
-GRANT CREATE ON SCHEMA public TO sp08_agent;
-GRANT SELECT, INSERT ON audit_log TO sp08_agent;
-GRANT USAGE ON SEQUENCE audit_log_id_seq TO sp08_agent;
+\ir agentdb.sql
+
+\connect agentdb_test
+\ir agentdb.sql
