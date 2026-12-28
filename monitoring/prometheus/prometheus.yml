@@ -1,0 +1,8 @@
+# Short, so a two-minute lock demo is easy to see.
+global:
+  scrape_interval: 5s
+
+scrape_configs:
+  - job_name: postgres
+    static_configs:
+      - targets: ["exporter:9187"]

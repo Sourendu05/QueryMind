@@ -143,11 +143,14 @@ def optimization(state: State) -> State:
         note_missing(facts, f"model: {type(error).__name__}")
         return {"facts": facts, "diagnosis": None, "usage": {}}
 
+    audit(state["case_id"], "model_call", usage)  # first: it cost money either way
+    if answer is None:
+        note_missing(facts, "model: the reply could not be read")
+        return {"facts": facts, "diagnosis": None, "usage": usage}
+
     # The rollback command is fixed text: the model once invented an index name.
     change = CHANGES.get(answer.change_id)
     answer.rollback = f"A human runs: DROP INDEX {change.index_name};" if change else "none"
-
-    audit(state["case_id"], "model_call", usage)
     return {"facts": facts, "diagnosis": answer.model_dump(), "usage": usage}
 
 

@@ -116,7 +116,8 @@ def case_view(case: dict) -> dict:
     view = {}
     for key in ("case_id", "status", "question", "diagnosis", "decision", "usage", "execution"):
         view[key] = case.get(key)
-    for key in ("blockers", "plan", "execution_ms", "query_stats", "tables", "indexes", "runbooks"):
+    for key in ("blockers", "plan", "execution_ms", "query_stats", "tables", "indexes",
+                "replication", "runbooks"):
         view[key] = facts.get(key)
     # The exact SQL a human is asked to approve. None when nothing may be approved.
     change_id = (case.get("decision") or {}).get("change_id")

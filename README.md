@@ -39,12 +39,81 @@ Open `http://localhost:8501` and sign in with a key from `.env`. The approver ke
 everything; the viewer key can look and create cases.
 
 1. **Investigate:** describe the symptom. Read the evidence, plan and runbooks.
-2. **Proposal:** read the exact SQL, then Approve or Reject (approver).
+2. **Proposal:** read the exact SQL, then Approve or Reject (approver). Approve within
+   10 minutes of the proposal; after that, investigate again.
 3. **Results:** compare the time before and after.
 4. **Demo controls:** make a lock wait, reset, and type your own SQL (SELECT only).
 5. **Audit and metrics:** who did what, tool times, errors, tokens and cost.
 
 The same actions are available as an API at `http://localhost:8000/docs`.
+
+## Standby (optional)
+
+A second PostgreSQL server that keeps a read-only copy of the first, so replication lag can
+be measured. There is **no failover**: the app never switches to it. A copy is not a backup,
+because a mistake is copied too.
+
+```powershell
+docker compose --profile standby up -d --build
+docker compose --profile standby stop standby
+```
+
+The first line starts it and the second stops it. Without it, replication is `unavailable`.
+**Stop it before running the tests.**
+
+A database set up before the standby existed needs `REPLICATION_PASSWORD` in `.env` and then
+its login once (erases nothing):
+
+```powershell
+docker compose up -d --build
+docker compose exec db bash /opt/setup/replication.sh
+```
+
+To see real lag, pause the standby, change something (Reset on the web page), investigate,
+then resume:
+
+```powershell
+docker compose --profile standby exec standby psql -U postgres -c "SELECT pg_wal_replay_pause()"
+docker compose --profile standby exec standby psql -U postgres -c "SELECT pg_wal_replay_resume()"
+```
+
+If the standby cannot catch up (it was off for long, or the `db` volume was deleted and
+created again), delete its copy and start it again:
+
+```powershell
+docker compose --profile standby rm -sf standby
+docker volume rm querymind_standbydata
+docker compose --profile standby up -d
+```
+
+## Backup drill
+
+Backs up `shopdb`, restores it into `shopdb_restore`, compares the row counts, prints the
+time taken and removes only `shopdb_restore`.
+
+```powershell
+docker compose up -d --build db
+docker compose exec db bash /opt/setup/backup_drill.sh
+```
+
+It stops if `shopdb_restore` already exists. The backup file is deleted afterwards, so this
+is a test of restoring, not a kept backup.
+
+## Monitoring (optional)
+
+Grafana shows connections and lock waits, using Prometheus and postgres-exporter. Add
+`GRAFANA_PASSWORD=` with a password of your own to `.env`, then:
+
+```powershell
+docker compose --profile monitoring up -d --build
+```
+
+Open `http://localhost:3000` and sign in as `admin` with that password. Press **Lock** on the
+web page to see a waiting session appear. To stop it:
+
+```powershell
+docker compose --profile monitoring stop grafana prometheus exporter
+```
 
 ## Test
 
@@ -62,3 +131,6 @@ ends a running lock demo.
 - The role that creates the index must own the tables, so the database alone does not stop
   it from emptying them. The protection is that the code runs one fixed statement.
 - At most 10 new cases per minute.
+- The token and cost figures count diagnosis calls only, not runbook search.
+- The SQL box shows at most 100 rows and about 1 MB. One gigantic value can still make the
+  API container restart, because its memory is limited to 512 MB.

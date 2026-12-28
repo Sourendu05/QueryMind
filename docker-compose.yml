@@ -8,6 +8,7 @@ services:
       CHANGE_PASSWORD: ${CHANGE_PASSWORD}
       APP_PASSWORD: ${APP_PASSWORD}
       AGENT_PASSWORD: ${AGENT_PASSWORD}
+      REPLICATION_PASSWORD: ${REPLICATION_PASSWORD:-}
     volumes:
       - dbdata:/var/lib/postgresql/data
     healthcheck:
@@ -16,14 +17,67 @@ services:
       retries: 30
     restart: unless-stopped
 
+  # A read-only copy of db. No failover. Starts only with: --profile standby
+  standby:
+    build: ./db
+    profiles: ["standby"]
+    command: ["bash", "/opt/setup/standby.sh"]
+    environment:
+      REPLICATION_PASSWORD: ${REPLICATION_PASSWORD:-}
+    volumes:
+      - standbydata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 5s
+      retries: 30
+    depends_on:
+      db: { condition: service_healthy }
+    restart: unless-stopped
+
+  # Monitoring. Starts only with: --profile monitoring
+  exporter:
+    image: quay.io/prometheuscommunity/postgres-exporter:v0.21.1
+    profiles: ["monitoring"]
+    environment:
+      # The postgres database, so its queries never appear in shopdb's statistics.
+      DATA_SOURCE_URI: db:5432/postgres?sslmode=disable
+      DATA_SOURCE_USER: sp08_monitor
+      DATA_SOURCE_PASS: ${MONITOR_PASSWORD}
+    depends_on:
+      db: { condition: service_healthy }
+    restart: unless-stopped
+
+  prometheus:
+    build: ./monitoring/prometheus
+    profiles: ["monitoring"]
+    depends_on: [exporter]
+    restart: unless-stopped
+
+  grafana:
+    build: ./monitoring/grafana
+    profiles: ["monitoring"]
+    environment:
+      GRAFANA_PASSWORD: ${GRAFANA_PASSWORD:-}
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/connections-and-locks.json
+      # Nothing is sent out or downloaded at start.
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+    ports: ["127.0.0.1:3000:3000"]
+    depends_on: [prometheus]
+    restart: unless-stopped
+
   api:
     build: .
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000
     env_file: .env
     environment:
       DB_HOST: db
-      ADMIN_PASSWORD: ""
+      ADMIN_PASSWORD: ""  # the app never gets these three
+      REPLICATION_PASSWORD: ""
+      GRAFANA_PASSWORD: ""
     ports: ["127.0.0.1:8000:8000"]
+    mem_limit: 512m  # a huge SQL box result restarts this container, not the whole server
     depends_on:
       db: { condition: service_healthy }
     restart: unless-stopped
@@ -48,8 +102,11 @@ services:
     environment:
       DB_HOST: db
       ADMIN_PASSWORD: ""
+      REPLICATION_PASSWORD: ""
+      GRAFANA_PASSWORD: ""
     depends_on:
       db: { condition: service_healthy }
 
 volumes:
   dbdata:
+  standbydata:

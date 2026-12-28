@@ -33,14 +33,17 @@ ALLOWED_CHANGE = {"change_id": "CHG1", "does": "index on orders (customer_id, cr
 
 # --- diagnosis --------------------------------------------------------------
 
-def diagnose(question: str, facts: dict) -> tuple[Diagnosis, dict]:
-    """Return the diagnosis and what the model call used (tokens and cost)."""
+def diagnose(question: str, facts: dict) -> tuple[Diagnosis | None, dict]:
+    """Return the diagnosis and what the model call used (tokens and cost).
+
+    The diagnosis is None if the reply could not be read. That call still costs money.
+    """
     if get_settings().llm_provider == "fake":
         return _fake_diagnosis(facts), {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
     return _gemini_diagnosis(question, facts)
 
 
-def _gemini_diagnosis(question: str, facts: dict) -> tuple[Diagnosis, dict]:
+def _gemini_diagnosis(question: str, facts: dict) -> tuple[Diagnosis | None, dict]:
     settings = get_settings()
     model = ChatGoogleGenerativeAI(
         model=settings.gemini_model,
@@ -55,9 +58,6 @@ def _gemini_diagnosis(question: str, facts: dict) -> tuple[Diagnosis, dict]:
         {"question": question, "allowed_change": ALLOWED_CHANGE, "evidence": facts},
         default=str)
     reply = model.invoke([("system", SYSTEM_PROMPT), ("human", evidence)])
-
-    if reply["parsed"] is None:
-        raise ValueError("the model did not return the expected object")
     return reply["parsed"], _usage(reply["raw"].usage_metadata)
 
 

@@ -11,29 +11,27 @@ os.environ["APPROVER_API_KEY"] = "test-approver"
 import pytest
 
 from app import demo, main, rag
+from app.db import connect
 from app.tables import create_tables
 
 
 @pytest.fixture(scope="session", autouse=True)
 def test_database():
+    # Some tests prove what happens without a standby.
+    with connect("monitor", autocommit=True) as conn:
+        if conn.execute("SELECT count(*) FROM pg_stat_replication").fetchone()[0]:
+            pytest.exit("A standby is connected. Stop it first: "
+                        "docker compose --profile standby stop standby", returncode=1)
     create_tables()
     rag.ingest()
+    yield
+    demo.reset()  # leaves the lab ready for the next demonstration
 
 
 @pytest.fixture(autouse=True)
-def fresh_case_limit():
+def fresh_start():
+    """Every test starts with no index, no lock, Q1 in the statistics, no case limit."""
     main._recent_cases.clear()
-
-
-@pytest.fixture(autouse=True)
-def fresh_database():
-    """Every test starts with no index, no lock, and Q1 in the statistics."""
     demo.reset()
     yield
     demo.release()
-
-
-@pytest.fixture(scope="session", autouse=True)
-def reset_when_done():
-    yield
-    demo.reset()  # leaves the lab ready for the next demonstration

@@ -21,5 +21,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: hashicorp/setup-terraform@v3
-      - run: terraform -chdir=infra init -backend=false
-      - run: terraform -chdir=infra validate
+      # Skipped until the infra folder has Terraform files.
+      - if: hashFiles('infra/*.tf') != ''
+        run: terraform -chdir=infra init -backend=false
+      - if: hashFiles('infra/*.tf') != ''
+        run: terraform -chdir=infra validate

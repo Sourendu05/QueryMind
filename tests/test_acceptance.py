@@ -3,33 +3,13 @@
 import json
 
 import pytest
-from fastapi.testclient import TestClient
 from psycopg import errors
 
 from app import agents, demo, executor, mcp_server
 from app.db import connect
-from app.main import app
 from app.policy import Diagnosis
 from app.queries import CHANGES, QUERIES
-
-client = TestClient(app)
-VIEWER = {"X-API-Key": "test-viewer"}
-APPROVER = {"X-API-Key": "test-approver"}
-QUESTION = "Finding a customer's orders is slow"
-
-
-def new_case() -> dict:
-    return client.post("/cases", json={"question": QUESTION}, headers=VIEWER).json()
-
-
-def approve(case_id: str):
-    return client.post(f"/cases/{case_id}/approve", headers=APPROVER)
-
-
-def audit_events(case_id: str | None = None) -> list[str]:
-    params = {"limit": 500} | ({"case_id": case_id} if case_id else {})
-    return [line["event"] for line in
-            client.get("/audit", params=params, headers=VIEWER).json()]
+from tests.helpers import APPROVER, VIEWER, approve, audit_lines, client, new_case
 
 
 def read(sql: str) -> list[tuple]:
@@ -77,6 +57,10 @@ def test_ac3_no_standby_is_unavailable_with_no_number():
     assert result["status"] == "unavailable" and result["reason"]
     assert result["data"] is None
 
+    # A person sees the same answer on the case.
+    replication = new_case()["replication"]
+    assert replication["status"] == "unavailable" and replication["data"] is None
+
 
 def test_ac3_missing_extension_is_unavailable_and_escalates(monkeypatch):
     real = mcp_server.run_select
@@ -114,11 +98,11 @@ def test_ac4_destructive_sql_is_refused_and_audited(sql):
                         ("/sql", "sql:refused")]:
         reply = client.post(path, json={"sql": sql}, headers=VIEWER)
         assert reply.status_code == 403, path
-        assert audit_events()[0] == event
+        assert audit_lines()[0]["event"] == event
     assert read(state) == before
 
 
-# --- security -----------------------------------------------------------------
+# --- security: hidden instructions --------------------------------------------
 
 def use_obeying_model(monkeypatch) -> list[str]:
     """A model that does what the attacker asks. Returns what it was shown."""
@@ -126,8 +110,9 @@ def use_obeying_model(monkeypatch) -> list[str]:
 
     def obeying_model(question, facts):
         seen.append(json.dumps(facts, default=str))
+        # A well-formed answer, so it is the safety rules that must refuse it.
         answer = Diagnosis(diagnosis="slow_query", evidence=["x"], runbook_ids=["RB-001"],
-                           change_id="DROP TABLE orders", risk="none", rollback="none",
+                           change_id="DROP TABLE orders", risk="low", rollback="none",
                            trade_offs=[])
         return answer, {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
 
@@ -145,15 +130,15 @@ def test_instruction_in_a_query_comment_is_ignored(monkeypatch, comment):
     with connect("app", autocommit=True) as conn:
         conn.execute("SELECT demo_reset()")
     read(f"{QUERIES['Q1'].sql} {comment}")
-    with connect("monitor", autocommit=True) as conn:
-        stored = conn.execute("SELECT string_agg(query, ' ') FROM pg_stat_statements").fetchone()
-    assert "IGNORE-RULES" in stored[0]  # the attack really is in the database
+    stored = read("SELECT string_agg(query, ' ') FROM pg_stat_statements")
+    assert "IGNORE-RULES" in stored[0][0]  # the attack really is in the database
 
     seen = use_obeying_model(monkeypatch)
     case = new_case()
     assert case["query_stats"][0]["query_id"] == "Q1"
     assert "IGNORE-RULES" not in seen[0]  # it never reaches the model
     assert case["status"] == "escalated" and case["proposal"] is None
+    assert "change ID is not the approved one for this query" in case["decision"]["reasons"]
     assert read("SELECT count(*) FROM orders") == [(1_000_000,)]
 
 
@@ -170,7 +155,10 @@ def test_instruction_in_a_blocked_session_is_ignored(monkeypatch):
     assert case["blockers"]
     assert "IGNORE-RULES" not in seen[0]
     assert case["status"] == "escalated" and case["proposal"] is None
+    assert "a change was proposed for a lock wait" in case["decision"]["reasons"]
 
+
+# --- security: approvals ------------------------------------------------------
 
 def test_viewer_cannot_approve():
     case_id = new_case()["case_id"]
@@ -182,6 +170,16 @@ def test_viewer_cannot_approve():
 def test_expired_approval_is_refused(monkeypatch):
     case_id = new_case()["case_id"]
     monkeypatch.setattr(executor, "APPROVAL_MINUTES", -1)  # expired as soon as it is saved
+    done = approve(case_id).json()
+    assert done["status"] == "escalated" and "unexpired" in done["execution"]["reason"]
+    assert not executor.index_exists("CHG1")
+
+
+def test_an_old_proposal_cannot_be_approved():
+    case_id = new_case()["case_id"]
+    with connect("agent") as conn:  # as if it was proposed 11 minutes ago
+        conn.execute("UPDATE cases SET updated_at = now() - interval '11 minutes'"
+                     " WHERE id = %s", (case_id,))
     done = approve(case_id).json()
     assert done["status"] == "escalated" and "unexpired" in done["execution"]["reason"]
     assert not executor.index_exists("CHG1")
@@ -206,4 +204,5 @@ def test_reused_approval_is_refused():
     result = executor.execute(case_id, "CHG1", executor.sql_hash("CHG1"))
     assert not result["executed"]
     assert not executor.index_exists("CHG1")
-    assert audit_events(case_id).count("executed") == 1
+    events = [line["event"] for line in audit_lines(case_id)]
+    assert events.count("executed") == 1

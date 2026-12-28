@@ -9,12 +9,13 @@ import secrets
 import threading
 import time
 from contextlib import asynccontextmanager
+from typing import Annotated
 
 import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Query, Security
 from fastapi.security import APIKeyHeader
 from psycopg.rows import dict_row
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field
 
 from app import agents, cases, console, demo, executor
 from app.audit import audit
@@ -26,18 +27,37 @@ from app.redact import remove_literals
 from app.tables import create_tables
 
 MAX_NEW_CASES_PER_MINUTE = 10  # each new case is a paid model call
+STARTUP_WAIT_SECONDS = 60
+# Errors that mean the database did not allow what a person typed.
+REFUSED_BY_DATABASE = (psycopg.errors.InsufficientPrivilege,
+                       psycopg.errors.ReadOnlySqlTransaction,
+                       psycopg.errors.FeatureNotSupported)
+
+
+def prepare_database() -> None:
+    """Create the tables and close interrupted cases.
+
+    After a server restart the database may still be starting, so this keeps trying.
+    """
+    deadline = time.monotonic() + STARTUP_WAIT_SECONDS
+    while True:
+        try:
+            create_tables()
+            cases.recover_unfinished_cases()
+            return
+        except psycopg.Error as error:
+            if time.monotonic() >= deadline:
+                # Keep /health up: on a new server setup.sh runs after the API starts.
+                logging.warning("database not ready (%s). Run setup.sh, then restart "
+                                "the api.", type(error).__name__)
+                return
+            time.sleep(3)
 
 
 @asynccontextmanager
 async def startup(app: FastAPI):
     """The code before `yield` runs once, when the API starts."""
-    try:
-        create_tables()
-        cases.recover_unfinished_cases()
-    except psycopg.Error as error:
-        # Keep /health up: on a new server the database is set up after the API starts.
-        logging.warning("database not ready (%s). Run setup.sh, then restart the api.",
-                        type(error).__name__)
+    prepare_database()
     yield
 
 
@@ -75,12 +95,26 @@ def approver_only(role: str = Depends(any_user)) -> str:
 
 # --- what callers send -------------------------------------------------------
 
+def _storable(value):
+    """Replace what the database cannot store: NUL and half of a character pair.
+
+    Replaced, not removed, so an altered statement never matches the allowed one.
+    """
+    if not isinstance(value, str):
+        return value  # the normal type check reports it
+    return value.encode("utf-8", "replace").decode("utf-8").replace("\0", "?")
+
+
+# Text from a caller, cleaned before anything checks, stores or runs it.
+Text = Annotated[str, BeforeValidator(_storable)]
+
+
 class NewCase(BaseModel):
-    question: str = Field(min_length=3, max_length=500)
+    question: Text = Field(min_length=3, max_length=500)
 
 
 class ChangeRequest(BaseModel):
-    sql: str = Field(min_length=1, max_length=5000)
+    sql: Text = Field(min_length=1, max_length=5000)
 
 
 # --- cases -------------------------------------------------------------------
@@ -159,6 +193,21 @@ def request_change(body: ChangeRequest, role: str = Depends(any_user)) -> dict:
     raise HTTPException(403, "this statement is not allow-listed; nothing was run")
 
 
+def _sql_error(error: psycopg.Error) -> HTTPException:
+    """Explain a database error to the person who typed the query."""
+    if isinstance(error, psycopg.errors.QueryCanceled):
+        return HTTPException(400, "stopped after 5 seconds")
+    # Without an error code, an OperationalError means we never got a connection.
+    if isinstance(error, psycopg.OperationalError) and error.sqlstate is None:
+        return HTTPException(503, "the SQL box is busy or cannot reach the database; "
+                                  "try again")
+    # Errors raised while reading a value have no database message, only their own text.
+    message = error.diag.message_primary or str(error)
+    if isinstance(error, REFUSED_BY_DATABASE):
+        return HTTPException(403, f"refused by the database: {message}")
+    return HTTPException(400, f"the database could not run it: {message}")
+
+
 @app.post("/sql")
 def run_typed_sql(body: ChangeRequest, role: str = Depends(any_user)) -> dict:
     """Show the result of a SELECT a person typed. Everything else is refused."""
@@ -171,16 +220,7 @@ def run_typed_sql(body: ChangeRequest, role: str = Depends(any_user)) -> dict:
         result = console.run_select_typed(body.sql)
     except psycopg.Error as error:
         audit(None, "sql:refused", note | {"code": error.sqlstate}, actor=role)
-        if error.sqlstate is None:
-            raise HTTPException(503, "cannot reach the database with the SQL box login")
-        message = error.diag.message_primary
-        if isinstance(error, psycopg.errors.QueryCanceled):
-            raise HTTPException(400, "stopped after 5 seconds")
-        if isinstance(error, (psycopg.errors.InsufficientPrivilege,
-                              psycopg.errors.ReadOnlySqlTransaction,
-                              psycopg.errors.FeatureNotSupported)):
-            raise HTTPException(403, f"refused by the database: {message}")
-        raise HTTPException(400, f"the database could not run it: {message}")
+        raise _sql_error(error)
     audit(None, "sql:run", note | {"rows": len(result["rows"])}, actor=role)
     return result
 

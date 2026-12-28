@@ -47,25 +47,34 @@ def connect(role: str, autocommit: bool = False,
             time.sleep(0.5 * (attempt + 1))
 
 
+def _check_login(role: str) -> dict:
+    """Does this login connect, and how fast?"""
+    start = time.perf_counter()
+    try:
+        with connect(role, retries=0) as conn:
+            conn.execute("SELECT 1")
+        error = None
+    except psycopg.Error as problem:
+        error = type(problem).__name__  # the message could name hosts and users
+    milliseconds = round((time.perf_counter() - start) * 1000, 1)
+    return {"login": f"sp08_{role}", "connected": error is None,
+            "ms": milliseconds, "error": error}
+
+
+def _connections_in_use() -> dict | None:
+    """How full the server is, or None if it cannot be asked."""
+    try:
+        with connect("monitor", retries=0) as conn:
+            used, maximum = conn.execute(
+                "SELECT count(*), current_setting('max_connections')::int"
+                " FROM pg_stat_activity WHERE backend_type = 'client backend'").fetchone()
+    except psycopg.Error:
+        return None
+    return {"used": used, "maximum": maximum}
+
+
 def check_connections() -> dict:
-    """Try every login once: does it connect, and how fast? Also how full the server is."""
-    logins = []
-    usage = None
-    for role in LOGINS:
-        start = time.perf_counter()
-        try:
-            with connect(role, retries=0) as conn:
-                conn.execute("SELECT 1")
-                if role == "monitor":
-                    used, limit = conn.execute(
-                        "SELECT count(*), current_setting('max_connections')::int"
-                        " FROM pg_stat_activity WHERE backend_type = 'client backend'"
-                    ).fetchone()
-                    usage = {"used": used, "maximum": limit}
-            error = None
-        except psycopg.Error as problem:
-            error = type(problem).__name__  # the message could name hosts and users
-        logins.append({"login": f"sp08_{role}", "connected": error is None,
-                       "ms": round((time.perf_counter() - start) * 1000, 1), "error": error})
+    """Try every login once. Also how full the server is."""
+    logins = [_check_login(role) for role in LOGINS]
     return {"healthy": all(row["connected"] for row in logins),
-            "logins": logins, "connections": usage}
+            "logins": logins, "connections": _connections_in_use()}

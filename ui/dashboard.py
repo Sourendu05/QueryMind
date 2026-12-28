@@ -18,6 +18,7 @@ STATUS_LABELS = {
     "completed": "Completed",
     "escalated": "Escalated: a person needs to look",
 }
+DIAGNOSIS_LABELS = {"slow_query": "Slow query", "lock_wait": "Waiting on a lock"}
 
 
 # --- talking to the API ------------------------------------------------------
@@ -97,7 +98,7 @@ def show_status(case: dict) -> None:
         st.info("To run the story again, press Reset on the Demo controls page.")
 
 
-# --- pages -------------------------------------------------------------------
+# --- Investigate -------------------------------------------------------------
 
 def investigate() -> None:
     st.header("Investigate")
@@ -111,35 +112,61 @@ def investigate() -> None:
     if not case:
         return
     show_status(case)
+    show_diagnosis(case)
+    show_evidence(case)
+    show_runbooks(case)
 
-    diagnosis = case.get("diagnosis") or {}
-    if diagnosis:
-        kinds = {"slow_query": "Slow query", "lock_wait": "Waiting on a lock"}
-        st.write("**Diagnosis:**", kinds.get(diagnosis["diagnosis"], "Unknown"))
-        st.write("**Evidence**")
-        for line in diagnosis["evidence"]:
-            st.text(f"- {line}")
 
+def show_diagnosis(case: dict) -> None:
+    diagnosis = case.get("diagnosis")
+    if not diagnosis:
+        return
+    st.write("**Diagnosis:**", DIAGNOSIS_LABELS.get(diagnosis["diagnosis"], "Unknown"))
+    st.write("**Evidence**")
+    for line in diagnosis["evidence"]:
+        st.text(f"- {line}")
+
+
+def show_evidence(case: dict) -> None:
+    """What was collected from the database."""
     for blocked in case.get("blockers") or []:
         st.warning(f"Session {blocked['waiter_pid']} is waiting for session "
                    f"{blocked['blocker_pid']}. Nothing is ended automatically.")
         st.dataframe([blocked])
-
     if case.get("plan"):
         st.write("**Execution plan** (how the database ran the query)")
         st.dataframe(case["plan"])
     if case.get("query_stats"):
         st.write("**Query statistics**")
         st.dataframe(case["query_stats"])
+    show_replication(case.get("replication"))
 
-    cited = diagnosis.get("runbook_ids") or []
-    if cited:
-        st.write("**Runbooks cited**")
-        for runbook in case.get("runbooks") or []:
-            if runbook["doc_id"] in cited:
-                with st.expander(f"{runbook['doc_id']}, version {runbook['version']}"):
-                    st.text(runbook["text"])
 
+def show_replication(replication: dict | None) -> None:
+    """How far the standby database is behind, or why that is not known."""
+    if not replication:
+        return  # cases saved before this was collected
+    st.write("**Replication** (a standby copy of the database)")
+    if replication["status"] == "ok":
+        st.dataframe(replication["data"])
+        st.caption("bytes_behind is data the standby has not applied yet. The seconds are "
+                   "empty when there has been nothing new to measure.")
+    else:
+        st.text(f"{replication['status'].capitalize()}: {replication['reason']}")
+
+
+def show_runbooks(case: dict) -> None:
+    cited = (case.get("diagnosis") or {}).get("runbook_ids") or []
+    if not cited:
+        return
+    st.write("**Runbooks cited**")
+    for runbook in case.get("runbooks") or []:
+        if runbook["doc_id"] in cited:
+            with st.expander(f"{runbook['doc_id']}, version {runbook['version']}"):
+                st.text(runbook["text"])
+
+
+# --- Proposal ----------------------------------------------------------------
 
 def proposal() -> None:
     st.header("Proposal")
@@ -151,8 +178,18 @@ def proposal() -> None:
     if not offer:
         st.info("This case proposes no change.")
         return
+    show_offer(offer, case["diagnosis"])
 
-    diagnosis = case["diagnosis"]
+    if case["status"] != "awaiting_approval":
+        return
+    if st.session_state.role != "approver":
+        st.info("Only the approver key can approve or reject.")
+        return
+    approve_or_reject(case["case_id"])
+
+
+def show_offer(offer: dict, diagnosis: dict) -> None:
+    """What would run, and what it costs."""
     st.write("**Exact SQL that would run**")
     st.code(offer["sql"], language="sql", wrap_lines=True)
     st.write("**Risk:**", diagnosis["risk"].capitalize())
@@ -161,29 +198,30 @@ def proposal() -> None:
     st.write("**Trade-offs**")
     for line in diagnosis["trade_offs"]:
         st.text(f"- {line}")
-    st.write(f"**Expiry:** an approval is valid for {offer['approval_minutes']} minutes "
-             "after you click Approve, and is used once.")
+    st.write(f"**Expiry:** approve within {offer['approval_minutes']} minutes of this "
+             "proposal. An approval is used once.")
 
-    if case["status"] != "awaiting_approval":
-        return
-    if st.session_state.role != "approver":
-        st.info("Only the approver key can approve or reject.")
-        return
+
+def approve_or_reject(case_id: str) -> None:
     left, right = st.columns(2)
     answer = None
     if left.button("Approve", type="primary"):
         answer = "approve"
     if right.button("Reject"):
         answer = "reject"
-    if answer:
-        with st.spinner("Working: measure, change, measure again..."):
-            result = api("POST", f"/cases/{quote(case['case_id'], safe='')}/{answer}")
-        if result:
-            st.session_state.message = (
-                f"Your answer was saved. Case status: {STATUS_LABELS[result['status']]}. "
-                "See the Results page.")
-            st.rerun()
+    if not answer:
+        return
+    with st.spinner("Working: measure, change, measure again..."):
+        result = api("POST", f"/cases/{quote(case_id, safe='')}/{answer}")
+    if result:
+        # Shown after the page reloads with the new status.
+        st.session_state.message = (
+            f"Your answer was saved. Case status: {STATUS_LABELS[result['status']]}. "
+            "See the Results page.")
+        st.rerun()
 
+
+# --- Results -----------------------------------------------------------------
 
 def results() -> None:
     st.header("Results")
@@ -192,7 +230,8 @@ def results() -> None:
         return
     show_status(case)
     run = case.get("execution") or {}
-    before, after = run.get("before"), run.get("after")
+    before = run.get("before")
+    after = run.get("after")
     if not before or not after:
         st.info("There is no before and after measurement for this case.")
         return
@@ -207,27 +246,37 @@ def results() -> None:
                  x="Run", y="Median time (ms)")
 
 
+# --- Demo controls -----------------------------------------------------------
+
 def demo_controls() -> None:
     st.header("Demo controls")
     if st.session_state.role == "approver":
-        st.write("**Lock wait:** one session locks an order and a second one waits. "
-                 "It releases itself after 120 seconds.")
-        if st.button("Lock") and (done := api("POST", "/demo/lock")):
-            st.success(f"Session {done['waiter_pid']} is now waiting for session "
-                       f"{done['blocker_pid']}. Go to Investigate.")
-        if st.button("Release") and (done := api("POST", "/demo/release")):
-            st.success("Released." if done["released"] else "Nothing was locked.")
-        st.write("**Start again:** remove the index and run the slow query again.")
-        if st.button("Reset"):
-            with st.spinner("Resetting..."):
-                done = api("POST", "/demo/reset")
-            if done:
-                st.session_state.pop("case_id", None)
-                st.success(f"Reset done. The slow query takes {done['q1_median_ms']} ms.")
+        demo_buttons()
     else:
         st.info("Only the approver key can lock, release or reset.")
-
     sql_box()
+
+
+def demo_buttons() -> None:
+    st.write("**Lock wait:** one session locks an order and a second one waits. "
+             "It releases itself after 120 seconds.")
+    if st.button("Lock"):
+        done = api("POST", "/demo/lock")
+        if done:
+            st.success(f"Session {done['waiter_pid']} is now waiting for session "
+                       f"{done['blocker_pid']}. Go to Investigate.")
+    if st.button("Release"):
+        done = api("POST", "/demo/release")
+        if done:
+            st.success("Released." if done["released"] else "Nothing was locked.")
+
+    st.write("**Start again:** remove the index and run the slow query again.")
+    if st.button("Reset"):
+        with st.spinner("Resetting..."):
+            done = api("POST", "/demo/reset")
+        if done:
+            st.session_state.pop("case_id", None)
+            st.success(f"Reset done. The slow query takes {done['q1_median_ms']} ms.")
 
 
 def sql_box() -> None:
@@ -237,61 +286,93 @@ def sql_box() -> None:
     st.caption("Examples to copy")
     st.code("SELECT status, count(*) FROM orders GROUP BY status\n"
             "DROP TABLE orders\nDELETE FROM orders", language="sql")
-    if not st.button("Run SQL"):
-        return
-    status, body = send("POST", "/sql", st.session_state.key, json={"sql": sql})
-    if status != 200:
-        st.error(explain(status, body))
-        return
+    if st.button("Run SQL"):
+        result = api("POST", "/sql", json={"sql": sql})
+        if result:
+            show_sql_result(result)
+
+
+def show_sql_result(result: dict) -> None:
     table = {}
-    for number, name in enumerate(body["columns"]):
+    for number, name in enumerate(result["columns"]):
+        # Two columns can have the same name; a table here needs different ones.
         label = f"{name} ({number + 1})" if name in table else name
-        table[label] = [row[number] for row in body["rows"]]
-    st.success(f"{len(body['rows'])} rows" + (" (only the first ones)." if body["more"] else "."))
+        table[label] = [row[number] for row in result["rows"]]
+    note = " (the rest is not shown)." if result["more"] else "."
+    st.success(f"{len(result['rows'])} rows{note}")
     st.dataframe(table)
 
 
+# --- Audit and metrics -------------------------------------------------------
+
 def audit_and_metrics() -> None:
     st.header("Audit and metrics")
-    if st.button("Check database connection") and (health := api("GET", "/database/health")):
-        if health["healthy"]:
-            st.success("Every login can connect to the database.")
-        else:
-            st.error("At least one login cannot connect.")
-        st.dataframe(health["logins"])
-        if usage := health["connections"]:
-            st.write(f"Connections in use: {usage['used']} of {usage['maximum']}")
-    totals = api("GET", "/metrics")
-    if totals:
-        model = totals["model"]
-        cost = model["estimated_cost_usd"]
-        columns = st.columns(4)
-        columns[0].metric("Model calls", model["calls"])
-        columns[1].metric("Input tokens", model["input_tokens"])
-        columns[2].metric("Output tokens", model["output_tokens"])
-        columns[3].metric("Estimated cost", "unknown" if cost is None else f"${cost}")
-        st.write("**Cases by status**")
-        st.dataframe([{"status": name, "cases": n} for name, n in totals["cases"].items()])
-        st.write("**Tool calls, time and errors**")
-        st.dataframe(totals["tools"])
+    connection_check()
+    totals()
+    database_now()
+    audit_log()
 
-    # A button, because reading these also runs tools and adds audit lines.
+
+def connection_check() -> None:
+    if not st.button("Check database connection"):
+        return
+    health = api("GET", "/database/health")
+    if not health:
+        return
+    if health["healthy"]:
+        st.success("Every login can connect to the database.")
+    else:
+        st.error("At least one login cannot connect.")
+    st.dataframe(health["logins"])
+    usage = health["connections"]
+    if usage:
+        st.write(f"Connections in use: {usage['used']} of {usage['maximum']}")
+
+
+def totals() -> None:
+    metrics = api("GET", "/metrics")
+    if not metrics:
+        return
+    model = metrics["model"]
+    cost = model["estimated_cost_usd"]
+    columns = st.columns(4)
+    columns[0].metric("Model calls", model["calls"])
+    columns[1].metric("Input tokens", model["input_tokens"])
+    columns[2].metric("Output tokens", model["output_tokens"])
+    columns[3].metric("Estimated cost", "unknown" if cost is None else f"${cost}")
+    st.caption("Model figures count diagnosis calls only, not runbook search.")
+    st.write("**Cases by status**")
+    st.dataframe([{"status": name, "cases": n} for name, n in metrics["cases"].items()])
+    st.write("**Tool calls, time and errors**")
+    st.dataframe(metrics["tools"])
+
+
+def database_now() -> None:
     st.write("**Database right now**")
-    if st.button("Load top queries and index usage") and (now := api("GET", "/database")):
-        top, usage = now["top_queries"], now["index_usage"]
-        st.write("Top queries")
-        if top["status"] == "ok":
-            st.dataframe(top["data"])
-        else:
-            st.warning(f"Unavailable: {top['reason']}")
-        if usage["status"] == "ok":
-            st.write("Tables")
-            st.dataframe(usage["data"]["tables"])
-            st.write("Indexes")
-            st.dataframe(usage["data"]["indexes"])
-        else:
-            st.warning(f"Unavailable: {usage['reason']}")
+    # A button, because reading these also runs tools and adds audit lines.
+    if not st.button("Load top queries and index usage"):
+        return
+    now = api("GET", "/database")
+    if not now:
+        return
+    top = now["top_queries"]
+    st.write("Top queries")
+    if top["status"] == "ok":
+        st.dataframe(top["data"])
+    else:
+        st.warning(f"Unavailable: {top['reason']}")
 
+    usage = now["index_usage"]
+    if usage["status"] == "ok":
+        st.write("Tables")
+        st.dataframe(usage["data"]["tables"])
+        st.write("Indexes")
+        st.dataframe(usage["data"]["indexes"])
+    else:
+        st.warning(f"Unavailable: {usage['reason']}")
+
+
+def audit_log() -> None:
     st.write("**Audit log** (newest first, times in UTC)")
     rows = api("GET", "/audit?limit=200")
     if rows:

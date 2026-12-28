@@ -1,18 +1,13 @@
 """A whole case with the offline model, and the failure cases around it."""
 
 import pytest
-from fastapi.testclient import TestClient
 
 from app import agents, cases, executor
-from app.main import app
-
-client = TestClient(app)
-VIEWER = {"X-API-Key": "test-viewer"}
-QUESTION = "Finding a customer's orders is slow"
+from tests.helpers import QUESTION, new_case
 
 
 def test_slow_query_case_shows_proof_then_can_be_rejected():
-    reply = client.post("/cases", json={"question": QUESTION}, headers=VIEWER).json()
+    reply = new_case()
     assert reply["status"] == "awaiting_approval", reply["decision"]
     assert reply["question"] == QUESTION
     assert reply["plan"] and reply["query_stats"]

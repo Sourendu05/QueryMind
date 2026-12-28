@@ -25,7 +25,11 @@ def sql_hash(change_id: str) -> str:
 
 
 def save_answer(case_id: str, decision: str, change_id: str, proposed_hash: str) -> None:
-    """Store approve or reject. A second answer for the same case is refused."""
+    """Store approve or reject. A second answer for the same case is refused.
+
+    The time limit counts from the proposal (when the case last changed status), so an
+    old proposal cannot be approved later. The case must already exist.
+    """
     change = CHANGES[change_id]
     with connect("agent") as conn:
         # shortcut: one shared approver key, so the approver is only "approver";
@@ -33,10 +37,10 @@ def save_answer(case_id: str, decision: str, change_id: str, proposed_hash: str)
         row = conn.execute(
             "INSERT INTO approvals (case_id, decision, action, target, sql_hash, approver,"
             " expires_at) VALUES (%s, %s, %s, %s, %s, 'approver',"
-            " now() + make_interval(mins => %s))"
+            " (SELECT updated_at FROM cases WHERE id = %s) + make_interval(mins => %s))"
             " ON CONFLICT (case_id) DO NOTHING RETURNING case_id",
             (case_id, decision, change.id, change.target, proposed_hash,
-             APPROVAL_MINUTES)).fetchone()
+             case_id, APPROVAL_MINUTES)).fetchone()
     if row is None:
         raise Conflict("this case was already answered")
     audit(case_id, f"approval:{decision}", {"change_id": change_id}, actor="approver")
@@ -88,7 +92,8 @@ def execute(case_id: str, change_id: str, proposed_hash: str) -> dict:
         if index_exists(change_id):
             return _refused(case_id, "the index already exists")
         if not claim(case_id, change_id):  # the last check before the change
-            return _refused(case_id, "no valid, unused, unexpired approval")
+            return _refused(case_id, "no valid, unused, unexpired approval (approve within "
+                                     f"{APPROVAL_MINUTES} minutes of the proposal)")
         with connect("change", autocommit=True) as conn:
             conn.execute(CHANGES[change_id].sql)
     except (psycopg.Error, RuntimeError) as error:

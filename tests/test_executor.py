@@ -11,6 +11,7 @@ from app.db import connect
 
 def approved_case(proposed_hash=None):
     case_id = f"test-{uuid.uuid4()}"
+    set_status(case_id, "awaiting_approval")  # a case is proposed before it is answered
     executor.save_answer(case_id, "approved", "CHG1", proposed_hash or executor.sql_hash("CHG1"))
     set_status(case_id, "executing")
     return case_id

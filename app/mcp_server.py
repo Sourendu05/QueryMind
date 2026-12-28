@@ -155,10 +155,13 @@ def get_index_usage() -> ToolResult:
 @tool
 def get_replication_status() -> ToolResult:
     """Standby lag. Without a standby there is no lag to report."""
+    # replay_lag_seconds is empty when the standby has had nothing new to apply for a
+    # while; bytes_behind is always measured. pg_basebackup is a copy still being made.
     rows = run_select(
         "SELECT application_name, state, sync_state,"
-        " extract(epoch FROM replay_lag)::float AS replay_lag_seconds"
-        " FROM pg_stat_replication")
+        " extract(epoch FROM replay_lag)::float AS replay_lag_seconds,"
+        " pg_wal_lsn_diff(pg_current_wal_lsn(), replay_lsn)::bigint AS bytes_behind"
+        " FROM pg_stat_replication WHERE application_name <> 'pg_basebackup'")
     if not rows:
         return ToolResult(status="unavailable",
                           reason="no standby is connected, so there is no lag to measure")
