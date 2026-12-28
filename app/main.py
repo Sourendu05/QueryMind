@@ -16,7 +16,7 @@ from fastapi.security import APIKeyHeader
 from psycopg.rows import dict_row
 from pydantic import BaseModel, Field
 
-from app import cases, demo, executor
+from app import agents, cases, demo, executor
 from app.audit import audit
 from app.config import get_settings
 from app.db import connect
@@ -103,6 +103,12 @@ def count_new_case() -> None:
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get("/me")
+def me(role: str = Depends(any_user)) -> dict[str, str]:
+    """Which role this key has. The web page signs in with this."""
+    return {"role": role}
 
 
 @app.post("/cases", dependencies=[Depends(any_user)])
@@ -194,6 +200,13 @@ def metrics() -> dict:
     return {"cases": {row["status"]: row["n"] for row in case_rows},
             "tools": tools,
             "model": model}
+
+
+@app.get("/database", dependencies=[Depends(any_user)])
+def database() -> dict:
+    """Top queries and index usage right now, through the same read-only tools."""
+    return {"top_queries": agents.call_tool("get_top_queries"),
+            "index_usage": agents.call_tool("get_index_usage")}
 
 
 # --- demo buttons (for humans, never tools) ----------------------------------

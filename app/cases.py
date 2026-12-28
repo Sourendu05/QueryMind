@@ -12,6 +12,7 @@ from psycopg.rows import dict_row
 from app import agents, executor
 from app.audit import set_status
 from app.db import connect
+from app.queries import CHANGES
 from app.redact import clean_text
 from app.tables import create_tables
 
@@ -115,8 +116,15 @@ def case_view(case: dict) -> dict:
     view = {}
     for key in ("case_id", "status", "question", "diagnosis", "decision", "usage", "execution"):
         view[key] = case.get(key)
-    for key in ("blockers", "plan", "execution_ms", "query_stats", "tables", "indexes"):
+    for key in ("blockers", "plan", "execution_ms", "query_stats", "tables", "indexes", "runbooks"):
         view[key] = facts.get(key)
+    # The exact SQL a human is asked to approve. None when nothing may be approved.
+    change_id = (case.get("decision") or {}).get("change_id")
+    view["proposal"] = None
+    if change_id:
+        change = CHANGES[change_id]
+        view["proposal"] = {"sql": change.sql, "target": change.target,
+                            "approval_minutes": executor.APPROVAL_MINUTES}
     return view
 
 

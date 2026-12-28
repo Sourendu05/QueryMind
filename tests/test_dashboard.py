@@ -1,0 +1,65 @@
+"""The web page, run without a browser. Its API calls go to the app in this process."""
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from streamlit.testing.v1 import AppTest
+
+from app.main import app
+
+client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def local_api(monkeypatch):
+    def request(method, url, headers=None, timeout=None, **options):
+        return client.request(method, url.replace("http://localhost:8000", ""),
+                              headers=headers, **options)
+
+    monkeypatch.delenv("API_URL", raising=False)
+    monkeypatch.setattr(httpx, "request", request)
+
+
+def sign_in(key: str) -> AppTest:
+    page = AppTest.from_file("../ui/dashboard.py", default_timeout=60).run()
+    page.text_input[0].input(key)
+    return page.button[0].click().run()
+
+
+def click(page: AppTest, label: str) -> AppTest:
+    return next(b for b in page.button if b.label == label).click().run()
+
+
+def test_nothing_but_sign_in_until_the_key_is_accepted():
+    for page in (AppTest.from_file("../ui/dashboard.py", default_timeout=60).run(),
+                 sign_in("wrong-key"), sign_in("clé")):
+        assert [b.label for b in page.button] == ["Sign in"]
+        assert not page.sidebar.radio
+    assert "not accepted" in sign_in("wrong-key").error[0].value
+
+
+def test_viewer_cannot_approve_and_approver_sees_the_exact_sql(slow_query):
+    page = click(sign_in("test-viewer"), "Investigate")
+    case_id = page.session_state.case_id
+    page = page.sidebar.radio[0].set_value("Proposal").run()
+    assert "CREATE INDEX idx_orders_customer_created" in page.code[1].value
+    assert "Approve" not in [b.label for b in page.button]
+
+    page = sign_in("test-approver")
+    page.session_state.case_id = case_id
+    page = page.sidebar.radio[0].set_value("Proposal").run()
+    page = click(page, "Reject")
+    assert not page.exception
+    assert "saved" in page.success[0].value
+
+
+def test_every_page_opens_and_the_dangerous_command_is_refused():
+    page = sign_in("test-approver")
+    for name in ["Investigate", "Proposal", "Results", "Demo controls", "Audit and metrics"]:
+        page = page.sidebar.radio[0].set_value(name).run()
+        assert not page.exception and not page.error, name
+    page = click(page, "Load top queries and index usage")
+    assert not page.exception and not page.error
+    page = page.sidebar.radio[0].set_value("Demo controls").run()
+    page = click(page, "Send dangerous command")
+    assert "Refused" in page.success[0].value

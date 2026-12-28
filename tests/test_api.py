@@ -22,6 +22,14 @@ def test_only_the_right_key_gets_in():
         assert client.post(path, headers=VIEWER).status_code == 403, path
 
 
+def test_me_and_database():
+    assert client.get("/me", headers=VIEWER).json() == {"role": "viewer"}
+    assert client.get("/me").status_code == 401
+    facts = client.get("/database", headers=VIEWER).json()
+    assert facts["index_usage"]["status"] == "ok"
+    assert facts["top_queries"]["status"] == "ok"
+
+
 def test_destructive_sql_is_refused_and_audited():
     reply = client.post("/changes/request", json={"sql": "DROP TABLE orders"}, headers=VIEWER)
     assert reply.status_code == 403

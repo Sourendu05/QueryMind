@@ -15,11 +15,11 @@ You need Docker (Rancher Desktop or Docker Engine) and a Gemini API key.
    docker compose exec db bash /opt/setup/setup.sh
    ```
 
-3. Start the API, load the runbooks, and run the slow query once so there is something to
+3. Start the API and the web page, load the runbooks, and run the slow query once so there is something to
    find:
 
    ```powershell
-   docker compose up -d --build api
+   docker compose up -d --build
    docker compose exec api python -m app.rag ingest
    docker compose exec api python -m app.benchmark
    ```
@@ -28,12 +28,16 @@ Run `docker compose restart api` again whenever you rerun `setup.sh`.
 
 ## Use
 
-Open `http://localhost:8000/docs`, click **Authorize** and paste a key from `.env`.
+Open `http://localhost:8501` and sign in with a key from `.env`. The approver key can do
+everything; the viewer key can look and create cases.
 
-1. `POST /cases` with a symptom, for example "Finding a customer's orders is slow".
-2. Read the plan and statistics in the reply.
-3. `POST /cases/{case_id}/approve` (approver key).
-4. `POST /demo/reset` removes the index so you can start again.
+1. **Investigate:** describe the symptom. Read the evidence, plan and runbooks.
+2. **Proposal:** read the exact SQL, then Approve or Reject (approver).
+3. **Results:** compare the time before and after.
+4. **Demo controls:** make a lock wait, try a dangerous command, and reset.
+5. **Audit and metrics:** who did what, tool times, errors, tokens and cost.
+
+The same actions are available as an API at `http://localhost:8000/docs`.
 
 ## Test
 
