@@ -115,6 +115,51 @@ web page to see a waiting session appear. To stop it:
 docker compose --profile monitoring stop grafana prometheus exporter
 ```
 
+## AWS
+
+[infra/main.tf](infra/main.tf) creates one EC2 server in `ap-northeast-1`, reached only
+through CloudFront. **It costs money while it exists.** Sign in first (`aws configure sso`
+or `aws configure`, with `--profile querymind`), and in every new terminal:
+
+```powershell
+$env:AWS_PROFILE="querymind"
+$env:AWS_REGION="ap-northeast-1"
+```
+
+Once, create a private bucket for Terraform's memory file (bucket names are unique
+worldwide; put yours in `main.tf`):
+
+```powershell
+aws s3api create-bucket --bucket querymind-tfstate-YOURNAME --create-bucket-configuration LocationConstraint=ap-northeast-1
+aws s3api put-bucket-versioning --bucket querymind-tfstate-YOURNAME --versioning-configuration Status=Enabled
+```
+
+Create `infra/terraform.tfvars` (not committed) with a public subnet and its network:
+
+```text
+vpc_id    = "vpc-xxxxxxxx"
+subnet_id = "subnet-xxxxxxxx"
+```
+
+If a colleague uses the same account, also set `name = "querymind-yourname"` there and use
+your own bucket. Without permission to create IAM roles, set `existing_instance_profile`.
+
+```powershell
+terraform -chdir=infra init
+terraform -chdir=infra plan
+terraform -chdir=infra apply
+```
+
+Stop the server when you are not using it (its disk and IP address are still charged):
+
+```powershell
+aws ec2 stop-instances --instance-ids YOUR-INSTANCE-ID
+aws ec2 start-instances --instance-ids YOUR-INSTANCE-ID
+```
+
+After the project is assessed, remove everything with `terraform -chdir=infra destroy`, then
+delete the state bucket and any `/querymind/` parameters in the AWS console.
+
 ## Test
 
 ```powershell
@@ -134,3 +179,5 @@ ends a running lock demo.
 - The token and cost figures count diagnosis calls only, not runbook search.
 - The SQL box shows at most 100 rows and about 1 MB. One gigantic value can still make the
   API container restart, because its memory is limited to 512 MB.
+- On AWS, HTTPS ends at CloudFront. It reaches the server over plain HTTP, so keep the data
+  made up.
