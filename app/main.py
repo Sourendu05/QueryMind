@@ -16,10 +16,11 @@ from fastapi.security import APIKeyHeader
 from psycopg.rows import dict_row
 from pydantic import BaseModel, Field
 
-from app import agents, cases, demo, executor
+from app import agents, cases, console, demo, executor
 from app.audit import audit
 from app.config import get_settings
-from app.db import connect
+from app.db import check_connections, connect
+from app.policy import refuse_typed_sql
 from app.queries import CHANGES
 from app.redact import remove_literals
 from app.tables import create_tables
@@ -158,6 +159,32 @@ def request_change(body: ChangeRequest, role: str = Depends(any_user)) -> dict:
     raise HTTPException(403, "this statement is not allow-listed; nothing was run")
 
 
+@app.post("/sql")
+def run_typed_sql(body: ChangeRequest, role: str = Depends(any_user)) -> dict:
+    """Show the result of a SELECT a person typed. Everything else is refused."""
+    note = {"sql": remove_literals(body.sql)[:500]}
+    reason = refuse_typed_sql(body.sql)
+    if reason:
+        audit(None, "sql:refused", note, actor=role)
+        raise HTTPException(403, f"refused by the safety policy: {reason}")
+    try:
+        result = console.run_select_typed(body.sql)
+    except psycopg.Error as error:
+        audit(None, "sql:refused", note | {"code": error.sqlstate}, actor=role)
+        if error.sqlstate is None:
+            raise HTTPException(503, "cannot reach the database with the SQL box login")
+        message = error.diag.message_primary
+        if isinstance(error, psycopg.errors.QueryCanceled):
+            raise HTTPException(400, "stopped after 5 seconds")
+        if isinstance(error, (psycopg.errors.InsufficientPrivilege,
+                              psycopg.errors.ReadOnlySqlTransaction,
+                              psycopg.errors.FeatureNotSupported)):
+            raise HTTPException(403, f"refused by the database: {message}")
+        raise HTTPException(400, f"the database could not run it: {message}")
+    audit(None, "sql:run", note | {"rows": len(result["rows"])}, actor=role)
+    return result
+
+
 # --- audit and metrics -------------------------------------------------------
 
 @app.get("/audit", dependencies=[Depends(any_user)])
@@ -200,6 +227,12 @@ def metrics() -> dict:
     return {"cases": {row["status"]: row["n"] for row in case_rows},
             "tools": tools,
             "model": model}
+
+
+@app.get("/database/health", dependencies=[Depends(any_user)])
+def database_health() -> dict:
+    """Writes nothing, so it still answers when the database is down."""
+    return check_connections()
 
 
 @app.get("/database", dependencies=[Depends(any_user)])

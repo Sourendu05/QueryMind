@@ -11,7 +11,7 @@ VIEWER = {"X-API-Key": "test-viewer"}
 QUESTION = "Finding a customer's orders is slow"
 
 
-def test_slow_query_case_shows_proof_then_can_be_rejected(slow_query):
+def test_slow_query_case_shows_proof_then_can_be_rejected():
     reply = client.post("/cases", json={"question": QUESTION}, headers=VIEWER).json()
     assert reply["status"] == "awaiting_approval", reply["decision"]
     assert reply["question"] == QUESTION
@@ -21,7 +21,7 @@ def test_slow_query_case_shows_proof_then_can_be_rejected(slow_query):
     assert not executor.index_exists("CHG1")
 
 
-def test_a_run_that_fails_ends_escalated(slow_query, monkeypatch):
+def test_a_run_that_fails_ends_escalated(monkeypatch):
     case_id = cases.start_case(QUESTION)["case_id"]
 
     def broken(*args):
@@ -47,7 +47,7 @@ def test_an_investigation_that_fails_ends_escalated(monkeypatch):
         cases.answer_case(case["case_id"], "approved")
 
 
-def test_restart_closes_answered_cases_and_keeps_waiting_ones(slow_query):
+def test_restart_closes_answered_cases_and_keeps_waiting_ones():
     answered = cases.start_case(QUESTION)["case_id"]
     waiting = cases.start_case(QUESTION)["case_id"]
     # The API died after saving the answer and before running the change.

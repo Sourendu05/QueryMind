@@ -1,0 +1,25 @@
+name: ci
+on: [push, pull_request]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: Create test settings
+        run: |
+          sed -e 's/^\([A-Z_]*_PASSWORD\)=$/\1=ci_password/' \
+              -e 's/^\([A-Z_]*_API_KEY\)=$/\1=ci_\1/' \
+              -e 's/^LLM_PROVIDER=.*/LLM_PROVIDER=fake/' .env.example > .env
+      - run: docker compose up -d --build --wait db
+      - run: docker compose exec -T db bash /opt/setup/setup.sh
+      - run: docker compose run --rm --build tests
+
+  terraform:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: hashicorp/setup-terraform@v3
+      - run: terraform -chdir=infra init -backend=false
+      - run: terraform -chdir=infra validate

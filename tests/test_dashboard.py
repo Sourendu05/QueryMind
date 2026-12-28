@@ -38,7 +38,7 @@ def test_nothing_but_sign_in_until_the_key_is_accepted():
     assert "not accepted" in sign_in("wrong-key").error[0].value
 
 
-def test_viewer_cannot_approve_and_approver_sees_the_exact_sql(slow_query):
+def test_viewer_cannot_approve_and_approver_sees_the_exact_sql():
     page = click(sign_in("test-viewer"), "Investigate")
     case_id = page.session_state.case_id
     page = page.sidebar.radio[0].set_value("Proposal").run()
@@ -53,7 +53,7 @@ def test_viewer_cannot_approve_and_approver_sees_the_exact_sql(slow_query):
     assert "saved" in page.success[0].value
 
 
-def test_every_page_opens_and_the_dangerous_command_is_refused():
+def test_every_page_opens_and_the_sql_box_reads_but_never_drops():
     page = sign_in("test-approver")
     for name in ["Investigate", "Proposal", "Results", "Demo controls", "Audit and metrics"]:
         page = page.sidebar.radio[0].set_value(name).run()
@@ -61,5 +61,8 @@ def test_every_page_opens_and_the_dangerous_command_is_refused():
     page = click(page, "Load top queries and index usage")
     assert not page.exception and not page.error
     page = page.sidebar.radio[0].set_value("Demo controls").run()
-    page = click(page, "Send dangerous command")
-    assert "Refused" in page.success[0].value
+    page = click(page, "Run SQL")
+    assert "5 rows" in page.success[0].value
+    page.text_area[0].input("DROP TABLE orders")
+    page = click(page, "Run SQL")
+    assert "safety policy" in page.error[0].value

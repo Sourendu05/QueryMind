@@ -10,6 +10,7 @@ from typing import Literal
 from pydantic import BaseModel
 
 from app.queries import CHANGES, QUERIES
+from app.redact import remove_literals
 
 
 class Diagnosis(BaseModel):
@@ -27,6 +28,7 @@ class Decision(BaseModel):
     status: Literal["awaiting_approval", "completed", "escalated"]
     reasons: list[str] = []
     change_id: str | None = None  # set only when a human may approve it
+    next_steps: list[str] = []    # what a human can try; nothing here is run
 
 
 def seq_scans(plan_steps: list[dict]) -> list[dict]:
@@ -49,7 +51,9 @@ def decide(answer: Diagnosis, facts: dict) -> Decision:
         success = Decision(status="escalated")
 
     if problems:
-        return Decision(status="escalated", reasons=problems)
+        success = Decision(status="escalated", reasons=problems)
+    if success.status != "awaiting_approval" and not facts.get("blockers"):
+        success.next_steps = next_steps(facts)
     return success
 
 
@@ -91,3 +95,45 @@ def _check_slow_query(answer: Diagnosis, facts: dict) -> list[str]:
     if not seq_scans(facts.get("plan", [])):
         problems.append("the plan has no sequential scan")
     return problems
+
+
+def refuse_typed_sql(sql: str) -> str | None:
+    """Why typed SQL may not be sent to the database, or None if it may."""
+    words = remove_literals(sql).rstrip("; \n").split()
+    if any(";" in word for word in words):
+        return "only one statement at a time"
+    first = words[0].upper() if words else "an empty statement"
+    if first not in ("SELECT", "WITH"):
+        return f"only SELECT queries are allowed, not {first[:30]}"
+    return None
+
+
+def next_steps(facts: dict) -> list[str]:
+    """When adding the index is not the answer: what the evidence says to try next."""
+    if CHANGES["CHG1"].index_name not in facts.get("index_names", []):
+        return []
+    steps = []
+    if CHANGES["CHG1"].index_name in facts.get("invalid_indexes", []):
+        steps.append("The index is broken (invalid). A person can run: "
+                     "REINDEX INDEX CONCURRENTLY idx_orders_customer_created;")
+    if seq_scans(facts.get("plan", [])):
+        steps.append("The query still reads the whole table. A person can refresh the "
+                     "statistics: ANALYZE orders;")
+    for table in facts.get("tables", []):
+        name = table["table"]
+        dead, rows = table.get("dead_rows") or 0, table.get("estimated_rows") or 0
+        if rows > 0 and dead > rows * 0.2:
+            steps.append(f"{name} has {dead} dead rows. A person can run: VACUUM ANALYZE {name};")
+        elif table.get("last_analyzed") is None:
+            steps.append(f"No record of when {name} statistics were refreshed. "
+                         f"A person can run: ANALYZE {name};")
+    usage = facts.get("connections") or {}
+    used = sum(row["connections"] for row in usage.get("connections", []))
+    if usage.get("max_connections") and used > usage["max_connections"] * 0.8:
+        steps.append(f"{used} of {usage['max_connections']} connections are in use. "
+                     "Check the application's connection pool.")
+    if not seq_scans(facts.get("plan", [])) and facts.get("execution_ms") is not None:
+        steps.append(f"The approved query uses an index and took {facts['execution_ms']} ms "
+                     "in the database. If users still wait, check the network, the application "
+                     "and the server's CPU, memory and disk.")
+    return steps

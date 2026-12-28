@@ -3,7 +3,7 @@
 DROP DATABASE IF EXISTS shopdb WITH (FORCE);
 DROP DATABASE IF EXISTS agentdb WITH (FORCE);
 DROP DATABASE IF EXISTS agentdb_test WITH (FORCE);
-DROP ROLE IF EXISTS sp08_monitor, sp08_change, sp08_app, sp08_agent;
+DROP ROLE IF EXISTS sp08_monitor, sp08_change, sp08_app, sp08_agent, sp08_reader;
 
 CREATE ROLE sp08_monitor LOGIN PASSWORD :'monitor_pw';
 CREATE ROLE sp08_change  LOGIN PASSWORD :'change_pw';

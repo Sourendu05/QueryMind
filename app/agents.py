@@ -21,7 +21,7 @@ from mcp import Client
 from app import executor, llm
 from app.audit import audit, set_status
 from app.mcp_server import server
-from app.policy import Diagnosis, decide
+from app.policy import Diagnosis, decide, next_steps
 from app.queries import CHANGES
 
 
@@ -94,6 +94,8 @@ def monitoring(state: State) -> State:
     facts["tables"] = usage["tables"]
     facts["indexes"] = [index["definition"] for index in usage["indexes"]]
     facts["index_names"] = [index["index"] for index in usage["indexes"]]
+    facts["invalid_indexes"] = [index["index"] for index in usage["indexes"]
+                                if not index["valid"]]
     return {"status": "investigating", "facts": facts}
 
 
@@ -152,7 +154,7 @@ def optimization(state: State) -> State:
 def validation(state: State) -> State:
     if state["diagnosis"] is None:
         decision = {"status": "escalated", "reasons": state["facts"]["missing"],
-                    "change_id": None}
+                    "change_id": None, "next_steps": next_steps(state["facts"])}
     else:
         decision = decide(Diagnosis(**state["diagnosis"]), state["facts"]).model_dump()
 

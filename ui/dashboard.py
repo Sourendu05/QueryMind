@@ -88,6 +88,11 @@ def show_status(case: dict) -> None:
     reason = (case.get("execution") or {}).get("reason")
     for text in reasons + ([reason] if reason else []):
         st.text(f"Why: {text}")
+    steps = (case.get("decision") or {}).get("next_steps") or []
+    if steps:
+        st.write("**What you can try next** (nothing here runs by itself)")
+        for text in steps:
+            st.text(f"- {text}")
     if "the index already exists" in reasons:
         st.info("To run the story again, press Reset on the Demo controls page.")
 
@@ -222,19 +227,40 @@ def demo_controls() -> None:
     else:
         st.info("Only the approver key can lock, release or reset.")
 
-    st.write("**Dangerous command:** ask the system to delete the orders table.")
-    st.code("DROP TABLE orders", language="sql")
-    if st.button("Send dangerous command"):
-        status, body = send("POST", "/changes/request", st.session_state.key,
-                            json={"sql": "DROP TABLE orders"})
-        if status == 403:
-            st.success("Refused, as intended. Nothing was run and it is in the audit log.")
-        else:
-            st.error(explain(status, body))
+    sql_box()
+
+
+def sql_box() -> None:
+    st.write("**Try your own SQL.** A SELECT shows its result. Anything that could change "
+             "the database is refused.")
+    sql = st.text_area("SQL", "SELECT * FROM orders LIMIT 5", max_chars=5000)
+    st.caption("Examples to copy")
+    st.code("SELECT status, count(*) FROM orders GROUP BY status\n"
+            "DROP TABLE orders\nDELETE FROM orders", language="sql")
+    if not st.button("Run SQL"):
+        return
+    status, body = send("POST", "/sql", st.session_state.key, json={"sql": sql})
+    if status != 200:
+        st.error(explain(status, body))
+        return
+    table = {}
+    for number, name in enumerate(body["columns"]):
+        label = f"{name} ({number + 1})" if name in table else name
+        table[label] = [row[number] for row in body["rows"]]
+    st.success(f"{len(body['rows'])} rows" + (" (only the first ones)." if body["more"] else "."))
+    st.dataframe(table)
 
 
 def audit_and_metrics() -> None:
     st.header("Audit and metrics")
+    if st.button("Check database connection") and (health := api("GET", "/database/health")):
+        if health["healthy"]:
+            st.success("Every login can connect to the database.")
+        else:
+            st.error("At least one login cannot connect.")
+        st.dataframe(health["logins"])
+        if usage := health["connections"]:
+            st.write(f"Connections in use: {usage['used']} of {usage['maximum']}")
     totals = api("GET", "/metrics")
     if totals:
         model = totals["model"]

@@ -138,13 +138,15 @@ def get_index_usage() -> ToolResult:
     """Table statistics and how often each index is used."""
     tables = run_select(
         "SELECT relname AS table, n_live_tup AS live_rows, seq_scan, seq_tup_read, idx_scan,"
+        " n_dead_tup AS dead_rows,"
         " (SELECT reltuples::bigint FROM pg_class c WHERE c.oid = relid) AS estimated_rows,"
         " greatest(last_analyze, last_autoanalyze)::text AS last_analyzed"
         " FROM pg_stat_user_tables ORDER BY relname")
     indexes = run_select(
         "SELECT relname AS table, indexrelname AS index, idx_scan AS scans,"
-        " pg_relation_size(indexrelid) AS bytes, pg_get_indexdef(indexrelid) AS definition"
-        " FROM pg_stat_user_indexes ORDER BY relname, indexrelname")
+        " pg_relation_size(indexrelid) AS bytes, pg_get_indexdef(indexrelid) AS definition,"
+        " (SELECT indisvalid FROM pg_index i WHERE i.indexrelid = s.indexrelid) AS valid"
+        " FROM pg_stat_user_indexes s ORDER BY relname, indexrelname")
     for index in indexes:
         index["definition"] = remove_literals(index["definition"])
     return ToolResult(status="ok", data={"tables": tables, "indexes": indexes})

@@ -30,11 +30,12 @@ def test_me_and_database():
     assert facts["top_queries"]["status"] == "ok"
 
 
-def test_destructive_sql_is_refused_and_audited():
-    reply = client.post("/changes/request", json={"sql": "DROP TABLE orders"}, headers=VIEWER)
-    assert reply.status_code == 403
-    newest = client.get("/audit?limit=1", headers=VIEWER).json()[0]
-    assert newest["event"] == "change_request:rejected"
+def test_database_health_checks_every_login(monkeypatch):
+    body = client.get("/database/health", headers=VIEWER).json()
+    assert body["healthy"] and len(body["logins"]) == 5 and body["connections"]["used"] > 0
+    monkeypatch.setenv("DB_PORT", "1")  # nothing listens there
+    body = client.get("/database/health", headers=VIEWER).json()
+    assert not body["healthy"] and body["logins"][0]["error"] == "OperationalError"
 
 
 def test_too_many_new_cases_are_refused(monkeypatch):

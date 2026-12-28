@@ -10,9 +10,7 @@ os.environ["APPROVER_API_KEY"] = "test-approver"
 
 import pytest
 
-from app import main, rag
-from app.benchmark import run_benchmark
-from app.executor import index_exists
+from app import demo, main, rag
 from app.tables import create_tables
 
 
@@ -27,9 +25,15 @@ def fresh_case_limit():
     main._recent_cases.clear()
 
 
-@pytest.fixture
-def slow_query():
-    """A case needs the slow query in the statistics and no index yet."""
-    if index_exists("CHG1"):
-        pytest.skip("the index exists; call POST /demo/reset first")
-    run_benchmark("Q1")
+@pytest.fixture(autouse=True)
+def fresh_database():
+    """Every test starts with no index, no lock, and Q1 in the statistics."""
+    demo.reset()
+    yield
+    demo.release()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def reset_when_done():
+    yield
+    demo.reset()  # leaves the lab ready for the next demonstration

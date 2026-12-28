@@ -33,3 +33,13 @@ def test_lock_wait_proposes_nothing():
     facts = FACTS | {"blockers": [{"waiter_pid": 1, "blocker_pid": 2}]}
     decision = decide(answer(diagnosis="lock_wait", change_id=None), facts)
     assert (decision.status, decision.change_id) == ("completed", None)
+
+
+def test_index_exists_but_still_slow_gives_options():
+    facts = FACTS | {"index_names": ["idx_orders_customer_created"],
+                     "tables": [{"table": "orders", "dead_rows": 500, "estimated_rows": 1000}]}
+    decision = decide(answer(), facts)
+    assert decision.status == "escalated"
+    assert any("VACUUM ANALYZE orders" in step for step in decision.next_steps)
+    assert any("ANALYZE orders" in step for step in decision.next_steps)
+    assert decide(answer(), FACTS).next_steps == []
