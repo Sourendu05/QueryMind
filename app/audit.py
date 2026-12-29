@@ -27,13 +27,16 @@ def set_status(case_id: str, status: str, detail: dict | None = None) -> None:
 
 
 def record_tool(tool: str, arguments: dict, status: str, reason: str | None,
-                duration_ms: float) -> None:
+                duration_ms: float, case_id: str | None = None) -> None:
     """Save how long a tool took and whether it worked."""
-    ok = status in ("ok", "unavailable")  # "unavailable" is a normal answer
+    # A rejected call is the tool doing its job; only a crash counts as an error.
+    ok = status != "error"
     error = None if ok else reason
 
     safe_arguments = {}
     for name, value in arguments.items():
+        if isinstance(value, list):
+            value = ", ".join(map(str, value))
         if name == "question":
             safe_arguments[name] = clean_text(str(value))
         else:
@@ -45,4 +48,4 @@ def record_tool(tool: str, arguments: dict, status: str, reason: str | None,
         conn.execute(
             "INSERT INTO tool_metrics (tool, duration_ms, ok, error) VALUES (%s, %s, %s, %s)",
             (tool, duration_ms, ok, error))
-        conn.execute(INSERT_AUDIT, ("mcp", f"tool:{tool}", None, Jsonb(detail)))
+        conn.execute(INSERT_AUDIT, ("mcp", f"tool:{tool}", case_id, Jsonb(detail)))

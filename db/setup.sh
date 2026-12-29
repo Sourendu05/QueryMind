@@ -7,6 +7,7 @@ run postgres -v monitor_pw="$MONITOR_PASSWORD" -v change_pw="$CHANGE_PASSWORD" \
 run shopdb -f 02_schema.sql
 run shopdb -f 03_seed.sql
 run postgres -f 04_guardrails.sql
+run shopdb -f agent.sql
 run shopdb -v reader_pw="$MONITOR_PASSWORD" -f reader.sql
 bash replication.sh
 echo "Database ready"

@@ -1,10 +1,10 @@
-"""The workflow, built with LangGraph. Each step is a plain function (a "role").
+"""The workflow, built with LangGraph. Each step is a "role".
 
-monitoring -> query -> lock -> replication -> optimization -> validation
-                                        then: approval -> execute -> verify
+investigate -> optimization -> validation          then: approval -> execute -> verify
 
-Each role gets the case (State) and returns the parts it changed. Collection and checks
-are plain Python; the model only interprets, in `optimization`.
+investigate is the agent: the model chooses read-only tools in a loop (it covers the
+monitoring and query roles). The later steps are plain Python: they collect their own
+proof (lock, replication and optimization roles) and apply the rules (validation).
 
 python -m app.agents "finding a customer's orders is slow"
 python -m app.agents --show CASE_ID
@@ -12,17 +12,23 @@ python -m app.agents --show CASE_ID
 
 import asyncio
 import json
+import time
 from typing import TypedDict
 
+from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 from mcp import Client
+from pydantic import ValidationError
 
-from app import executor, llm
-from app.audit import audit, set_status
+from app import executor, indexes, llm
+from app.audit import audit, record_tool, set_status
 from app.mcp_server import server
 from app.policy import Diagnosis, decide, next_steps
-from app.queries import CHANGES
+
+MAX_TOOL_CALLS = 8
+MAX_SECONDS = 100  # then it must answer; the web page gives up after 180
+MAX_RESULT_CHARS = 6000  # of one tool result shown to the model
 
 
 class State(TypedDict, total=False):
@@ -30,7 +36,7 @@ class State(TypedDict, total=False):
     case_id: str
     question: str
     status: str
-    facts: dict      # everything collected by plain Python
+    facts: dict      # everything the tools reported, and the steps taken
     diagnosis: dict  # what the model answered
     decision: dict   # what the rules allow
     usage: dict      # tokens and cost
@@ -46,22 +52,32 @@ async def _call_through_mcp(name: str, arguments: dict) -> dict:
     return json.loads(result.content[0].text)
 
 
-def call_tool(name: str, arguments: dict | None = None) -> dict:
-    """Call one MCP tool and wait for the answer."""
-    return asyncio.run(_call_through_mcp(name, arguments or {}))
+async def _list_through_mcp() -> list[dict]:
+    async with Client(server) as client:
+        listed = await client.list_tools()
+    return [{"type": "function",
+             "function": {"name": item.name, "description": item.description,
+                          "parameters": item.input_schema}}
+            for item in listed.tools]
+
+
+def call_tool(name: str, arguments: dict | None = None, case_id: str | None = None) -> dict:
+    """Call one MCP tool, wait for the answer, and record the call."""
+    arguments = arguments or {}
+    start = time.perf_counter()
+    try:
+        result = asyncio.run(_call_through_mcp(name, arguments))
+    except Exception:  # no such tool, or arguments of the wrong kind
+        result = {"status": "rejected", "reason": "unknown tool or wrong arguments",
+                  "data": None}
+    duration_ms = round((time.perf_counter() - start) * 1000, 3)
+    record_tool(name, arguments, result["status"], result["reason"], duration_ms, case_id)
+    return result
 
 
 def note_missing(facts: dict, what: str) -> None:
-    facts.setdefault("missing", []).append(what)
-
-
-def gather(facts: dict, name: str, arguments: dict | None = None):
-    """Return a tool's data. A failure is noted as missing evidence, never filled in."""
-    result = call_tool(name, arguments)
-    if result["status"] != "ok":
-        note_missing(facts, f"{name}: {result['reason']}")
-        return None
-    return result["data"]
+    if what not in facts.setdefault("missing", []):
+        facts["missing"].append(what)
 
 
 def flatten(node: dict) -> list[dict]:
@@ -69,105 +85,172 @@ def flatten(node: dict) -> list[dict]:
     step = {"node": node["Node Type"], "relation": node.get("Relation Name"),
             "filter": node.get("Filter"), "rows": node.get("Actual Rows"),
             "rows_removed": node.get("Rows Removed by Filter"),
-            "loops": node.get("Actual Loops")}
+            "loops": node.get("Actual Loops"), "cost": node.get("Total Cost")}
     steps = [{name: value for name, value in step.items() if value is not None}]
     for child in node.get("Plans", []):
         steps += flatten(child)
     return steps
 
 
-# --- roles: collect evidence -------------------------------------------------
+def use(facts: dict, name: str, arguments: dict, case_id: str, by: str) -> dict:
+    """Call a tool, note the step, and keep what it reported."""
+    result = call_tool(name, arguments, case_id)
+    facts.setdefault("trace", []).append(
+        {"step": len(facts.get("trace", [])) + 1, "by": by, "tool": name,
+         "arguments": json.dumps(arguments), "status": result["status"],
+         "reason": result["reason"]})
 
-def monitoring(state: State) -> State:
-    set_status(state["case_id"], "investigating")
+    # A broken tool is missing evidence. So is having no statistics at all.
+    if result["status"] == "error" or (result["status"] == "unavailable"
+                                       and name == "get_top_queries"):
+        note_missing(facts, f"{name}: {result['reason']}")
+    elif result["status"] == "ok" and "missing" in facts:  # it worked this time
+        facts["missing"] = [what for what in facts["missing"]
+                            if not what.startswith(f"{name}: ")]
+    if name == "get_replication_status":
+        facts["replication"] = result  # "unavailable" is a normal answer here
+    if result["status"] != "ok":
+        return result
+
+    data = result["data"]
+    if name == "get_top_queries":
+        facts["top_queries"] = data
+    elif name == "explain_query":
+        facts["plan"] = flatten(data["plan"]["Plan"])
+        facts["execution_ms"] = data["plan"].get("Execution Time")
+    elif name == "get_index_usage":
+        facts["tables"], facts["indexes"] = data["tables"], data["indexes"]
+    elif name == "get_connections":
+        facts["connections"] = data
+    elif name == "find_blockers":
+        facts["blockers"] = data
+    elif name == "search_runbooks":
+        known = {runbook["doc_id"] for runbook in facts.setdefault("runbooks", [])}
+        facts["runbooks"] += [item for item in data if item["doc_id"] not in known]
+    return result
+
+
+# --- the agent ----------------------------------------------------------------
+
+def investigate(state: State) -> State:
+    """The model looks around with the tools it chooses, then gives its diagnosis."""
+    case_id = state["case_id"]
+    set_status(case_id, "investigating")
     facts = state["facts"]
+    tools = asyncio.run(_list_through_mcp())
+    messages = [SystemMessage(llm.SYSTEM_PROMPT), HumanMessage(state["question"])]
+    spent = {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
+    deadline = time.monotonic() + MAX_SECONDS
+    calls = 0
+    diagnosis = None
 
-    top_queries = gather(facts, "get_top_queries") or []
-    # The slowest query that is on the allow-list.
-    approved = [query for query in top_queries if query["query_id"]]
-    facts["query_id"] = approved[0]["query_id"] if approved else None
-    facts["query_stats"] = approved[:1]
+    for turn in range(MAX_TOOL_CALLS + 1):
+        finish_only = (calls >= MAX_TOOL_CALLS or turn == MAX_TOOL_CALLS
+                       or time.monotonic() > deadline)
+        try:
+            reply = llm.next_step(messages, tools, finish_only, deadline)
+        except Exception as error:
+            # Only the error type: messages can contain request details.
+            note_missing(facts, f"model: {type(error).__name__}")
+            break
+        used = llm.usage_of(reply)
+        audit(case_id, "model_call", used)  # first: it cost money either way
+        for key in spent:
+            # One call without a price makes the total unknown.
+            unknown = used.get(key) is None or spent[key] is None
+            spent[key] = None if unknown else spent[key] + used[key]
+        spent["model"] = used["model"]
+        messages.append(reply)
 
-    facts["connections"] = gather(facts, "get_connections")
+        finish = next((c for c in reply.tool_calls if c["name"] == "Diagnosis"), None)
+        if finish:
+            try:
+                diagnosis = Diagnosis(**finish["args"])
+            except ValidationError:
+                note_missing(facts, "model: the reply could not be read")
+            break
+        if not reply.tool_calls:
+            note_missing(facts, "model: the reply could not be read")
+            break
 
-    usage = gather(facts, "get_index_usage") or {"tables": [], "indexes": []}
-    facts["tables"] = usage["tables"]
-    facts["indexes"] = [index["definition"] for index in usage["indexes"]]
-    facts["index_names"] = [index["index"] for index in usage["indexes"]]
-    facts["invalid_indexes"] = [index["index"] for index in usage["indexes"]
-                                if not index["valid"]]
-    return {"status": "investigating", "facts": facts}
+        for call in reply.tool_calls:
+            if calls < MAX_TOOL_CALLS:
+                result = use(facts, call["name"], call["args"], case_id, by="agent")
+                calls += 1
+            else:
+                result = {"status": "rejected", "reason": "no tool calls left"}
+            text = json.dumps(result, default=str)[:MAX_RESULT_CHARS]
+            messages.append(ToolMessage(content=text, tool_call_id=call["id"],
+                                        name=call["name"]))
+    else:
+        note_missing(facts, "model: no answer within the limit")
 
-
-def query(state: State) -> State:
-    facts = state["facts"]
-    facts["plan"] = []
-    if facts["query_id"]:
-        data = gather(facts, "explain_query", {"query_id": facts["query_id"]})
-        if data:
-            facts["plan"] = flatten(data["plan"]["Plan"])
-            facts["execution_ms"] = data["plan"].get("Execution Time")
-    return {"facts": facts}
-
-
-def lock(state: State) -> State:
-    facts = state["facts"]
-    facts["blockers"] = gather(facts, "find_blockers") or []
-    return {"facts": facts}
-
-
-def replication(state: State) -> State:
-    facts = state["facts"]
-    result = call_tool("get_replication_status")
-    facts["replication"] = result
-    # "unavailable" is normal (there is no standby). A broken check is not.
-    if result["status"] == "error":
-        note_missing(facts, f"get_replication_status: {result['reason']}")
-    return {"facts": facts}
+    if diagnosis:
+        answer = diagnosis.model_dump()
+        # The undo command is built by code: a model once invented an index name.
+        answer["rollback"] = "none"
+        try:
+            spec = indexes.make_spec(diagnosis.table, diagnosis.columns)
+            answer["rollback"] = f"A human runs: DROP INDEX {spec.name};"
+        except ValueError:
+            pass
+        return {"status": "investigating", "facts": facts, "diagnosis": answer, "usage": spent}
+    return {"status": "investigating", "facts": facts, "diagnosis": None, "usage": spent}
 
 
-# --- roles: interpret and check ----------------------------------------------
+# --- roles: collect proof independently --------------------------------------
 
 def optimization(state: State) -> State:
+    """Check the answer against facts collected by code, not chosen by the model."""
+    case_id = state["case_id"]
     facts = state["facts"]
-    if facts["blockers"]:
-        topic = "waiting on a lock held by another session"
-    else:
-        topic = state["question"]
-    facts["runbooks"] = gather(facts, "search_runbooks", {"question": topic}) or []
+    facts["blockers"] = []
+    use(facts, "find_blockers", {}, case_id, by="lock check")
+    use(facts, "get_replication_status", {}, case_id, by="replication check")
+    diagnosis = state["diagnosis"]
+    if not diagnosis:
+        return {"facts": facts}
 
-    try:
-        answer, usage = llm.diagnose(state["question"], facts)
-    except Exception as error:
-        # Only the error type: messages can contain request details.
-        note_missing(facts, f"model: {type(error).__name__}")
-        return {"facts": facts, "diagnosis": None, "usage": {}}
+    # Only what belongs to the query the answer is about.
+    facts["query_stats"], facts["plan"], facts["execution_ms"] = [], [], None
+    use(facts, "get_top_queries", {}, case_id, by="query check")
+    use(facts, "get_index_usage", {}, case_id, by="optimization check")
+    if diagnosis["diagnosis"] == "resource_pressure":
+        use(facts, "get_connections", {}, case_id, by="resource check")
 
-    audit(state["case_id"], "model_call", usage)  # first: it cost money either way
-    if answer is None:
-        note_missing(facts, "model: the reply could not be read")
-        return {"facts": facts, "diagnosis": None, "usage": usage}
-
-    # The rollback command is fixed text: the model once invented an index name.
-    change = CHANGES.get(answer.change_id)
-    answer.rollback = f"A human runs: DROP INDEX {change.index_name};" if change else "none"
-    return {"facts": facts, "diagnosis": answer.model_dump(), "usage": usage}
+    handle = diagnosis.get("query_handle")
+    facts["query_stats"] = [row for row in facts.get("top_queries", [])
+                            if row["handle"] == handle]
+    if diagnosis["diagnosis"] == "slow_query" and facts["query_stats"]:
+        use(facts, "explain_query", {"handle": handle}, case_id, by="query check")
+        if diagnosis.get("table") and diagnosis.get("columns"):
+            index = {"handle": handle, "table": diagnosis["table"],
+                     "columns": diagnosis["columns"]}
+            result = use(facts, "try_index", index, case_id, by="optimization check")
+            if result["status"] == "ok":
+                facts["dry_run"] = result["data"]
+            else:
+                facts["dry_run_problem"] = result["reason"]
+    return {"facts": facts}
 
 
 def validation(state: State) -> State:
     if state["diagnosis"] is None:
-        decision = {"status": "escalated", "reasons": state["facts"]["missing"],
-                    "change_id": None, "next_steps": next_steps(state["facts"])}
+        decision = {"status": "escalated", "reasons": state["facts"].get("missing", []),
+                    "proposal": None, "next_steps": next_steps(state["facts"])}
     else:
-        decision = decide(Diagnosis(**state["diagnosis"]), state["facts"]).model_dump()
+        answer = Diagnosis(**{name: value for name, value in state["diagnosis"].items()
+                              if name in Diagnosis.model_fields})
+        facts = state["facts"] | {"question": state["question"]}
+        decision = decide(answer, facts).model_dump()
 
     if decision["status"] == "awaiting_approval":
         set_status(state["case_id"], "proposed", decision)
     set_status(state["case_id"], decision["status"], decision)
 
     changes = {"decision": decision, "status": decision["status"]}
-    if decision["change_id"]:
-        changes["sql_hash"] = executor.sql_hash(decision["change_id"])
+    if decision["proposal"]:
+        changes["sql_hash"] = executor.sql_hash(executor.spec_of(decision["proposal"]))
     return changes
 
 
@@ -177,7 +260,7 @@ def approval(state: State) -> State:
     # interrupt() stops the workflow here and saves it until a human answers.
     # When it continues, this function runs again from the top.
     answer = interrupt({"case_id": state["case_id"],
-                        "change_id": state["decision"]["change_id"]})
+                        "proposal": state["decision"]["proposal"]})
     if answer["decision"] != "approved":
         set_status(state["case_id"], "escalated", {"reason": "rejected by approver"})
         return {"status": "escalated", "execution": {"reason": "rejected by approver"}}
@@ -186,7 +269,7 @@ def approval(state: State) -> State:
 
 
 def execute(state: State) -> State:
-    result = executor.execute(state["case_id"], state["decision"]["change_id"],
+    result = executor.execute(state["case_id"], state["decision"]["proposal"],
                               state["sql_hash"])
     status = "verifying" if result["executed"] else "escalated"
     set_status(state["case_id"], status, {"reason": result.get("reason")})
@@ -194,7 +277,7 @@ def execute(state: State) -> State:
 
 
 def verify(state: State) -> State:
-    result = executor.verify(state["decision"]["change_id"], state["execution"])
+    result = executor.verify(state["decision"]["proposal"]["test_query"], state["execution"])
     status = "completed" if result["passed"] else "escalated"
     set_status(state["case_id"], status, result)
     return {"status": status, "execution": result}
@@ -218,21 +301,15 @@ def build(checkpointer):
     """Connect the roles. The checkpointer saves the case after every step."""
     graph = StateGraph(State)
     # Do not rename a step: saved cases remember these names.
-    graph.add_node("monitoring", monitoring)
-    graph.add_node("query", query)
-    graph.add_node("lock", lock)
-    graph.add_node("replication", replication)
+    graph.add_node("investigate", investigate)
     graph.add_node("optimization", optimization)
     graph.add_node("validation", validation)
     graph.add_node("approval", approval)
     graph.add_node("execute", execute)
     graph.add_node("verify", verify)
 
-    graph.add_edge(START, "monitoring")
-    graph.add_edge("monitoring", "query")
-    graph.add_edge("query", "lock")
-    graph.add_edge("lock", "replication")
-    graph.add_edge("replication", "optimization")
+    graph.add_edge(START, "investigate")
+    graph.add_edge("investigate", "optimization")
     graph.add_edge("optimization", "validation")
     graph.add_conditional_edges("validation", after_validation, ["approval", END])
     graph.add_conditional_edges("approval", after_approval, ["execute", END])

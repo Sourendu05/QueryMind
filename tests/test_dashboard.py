@@ -47,7 +47,7 @@ def test_viewer_cannot_approve_and_approver_sees_the_exact_sql():
     assert any(text.value.startswith("Unavailable: no standby") for text in page.text)
     case_id = page.session_state.case_id
     page = open_page(page, "Proposal")
-    assert "CREATE INDEX idx_orders_customer_created" in page.code[1].value
+    assert "CREATE INDEX qm_idx_orders_customer_id" in page.code[1].value
     assert "Approve" not in [b.label for b in page.button]
 
     page = sign_in("test-approver")
@@ -77,5 +77,7 @@ def test_the_demo_and_connection_buttons_answer():
                             ("Reset", "Reset done")]:
         page = click(page, label)
         assert expected in page.success[0].value, label
+    page = click(open_page(page, "Demo controls"), "Run it")
+    assert "Done:" in page.success[0].value
     page = click(open_page(page, "Audit and metrics"), "Check database connection")
     assert "Every login" in page.success[0].value

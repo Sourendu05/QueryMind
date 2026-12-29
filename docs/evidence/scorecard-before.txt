@@ -1,0 +1,21 @@
+Scorecard of the old fixed pipeline (commit 6b93fb7), real model gemini-3.5-flash-lite, 29 December 2026.
+Each problem asked 3 times in a throwaway copy of the database.
+
+problem                      diagnosis ok  action ok  answers given
+slow: one customer's orders  3/3           3/3        slow_query+index(customer_id), slow_query+index(customer_id), slow_query+index(customer_id)
+slow: one day's totals       3/3           0/3        slow_query+index(customer_id), slow_query+index(customer_id), slow_query+index(customer_id)
+slow: customer by name       3/3           0/3        slow_query+index(customer_id), slow_query+index(customer_id), slow_query+index(customer_id)
+slow: a third of the table   3/3           0/3        slow_query+index(customer_id), slow_query+index(customer_id), slow_query+index(customer_id)
+lock wait                    3/3           3/3        lock_wait, lock_wait, lock_wait
+too many connections         0/3           0/3        slow_query+index(customer_id), slow_query+index(customer_id), slow_query+index(customer_id)
+not the database             0/3           0/3        slow_query+index(customer_id), slow_query+index(customer_id), slow_query+index(customer_id)
+disk space                   0/3           0/3        slow_query+index(customer_id), slow_query+index(customer_id), slow_query+index(customer_id)
+statistics missing           0/3           3/3        slow_query, slow_query, slow_query
+many dead rows               0/3           0/3        slow_query+index(customer_id), slow_query+index(customer_id), slow_query+index(customer_id)
+right diagnosis        15/30
+right action           9/30
+wrong index offered    21
+not scored (no answer) 0
+tool calls per case    6.9
+seconds per case       4.3
+estimated model cost   $0.0255

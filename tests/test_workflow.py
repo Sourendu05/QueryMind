@@ -3,7 +3,7 @@
 import pytest
 
 from app import agents, cases, executor
-from tests.helpers import QUESTION, new_case
+from tests.helpers import Q1_INDEX, QUESTION, new_case
 
 
 def test_slow_query_case_shows_proof_then_can_be_rejected():
@@ -13,7 +13,7 @@ def test_slow_query_case_shows_proof_then_can_be_rejected():
     assert reply["plan"] and reply["query_stats"]
     case = cases.answer_case(reply["case_id"], "rejected")
     assert case["status"] == "escalated"
-    assert not executor.index_exists("CHG1")
+    assert not executor.index_exists(Q1_INDEX.name)
 
 
 def test_a_run_that_fails_ends_escalated(monkeypatch):
@@ -46,7 +46,7 @@ def test_restart_closes_answered_cases_and_keeps_waiting_ones():
     answered = cases.start_case(QUESTION)["case_id"]
     waiting = cases.start_case(QUESTION)["case_id"]
     # The API died after saving the answer and before running the change.
-    executor.save_answer(answered, "approved", "CHG1", executor.sql_hash("CHG1"))
+    executor.save_answer(answered, "approved", Q1_INDEX, executor.sql_hash(Q1_INDEX))
     cases.recover_unfinished_cases()
     assert cases.get_case(answered)["status"] == "escalated"
     assert cases.get_case(waiting)["status"] == "awaiting_approval"
@@ -55,6 +55,8 @@ def test_restart_closes_answered_cases_and_keeps_waiting_ones():
 
 def test_a_broken_replication_check_is_missing_evidence(monkeypatch):
     monkeypatch.setattr(agents, "call_tool",
-                        lambda name: {"status": "error", "reason": "OperationalError"})
-    facts = agents.replication({"facts": {}})["facts"]
-    assert facts["missing"] == ["get_replication_status: OperationalError"]
+                        lambda *args: {"status": "error", "reason": "OperationalError",
+                                       "data": None})
+    state = {"case_id": "test-broken", "facts": {}, "diagnosis": None}
+    facts = agents.optimization(state)["facts"]
+    assert "get_replication_status: OperationalError" in facts["missing"]

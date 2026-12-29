@@ -2,16 +2,20 @@
 
 from fastapi.testclient import TestClient
 
+from app import indexes
 from app.main import app
+from app.queries import QUERIES
 
 client = TestClient(app)
 VIEWER = {"X-API-Key": "test-viewer"}
 APPROVER = {"X-API-Key": "test-approver"}
 QUESTION = "Finding a customer's orders is slow"
+# The index that fixes the usual slow query.
+Q1_INDEX = indexes.make_spec("orders", list(QUERIES["Q1"].known_index))
 
 
-def new_case() -> dict:
-    return client.post("/cases", json={"question": QUESTION}, headers=VIEWER).json()
+def new_case(question: str = QUESTION) -> dict:
+    return client.post("/cases", json={"question": question}, headers=VIEWER).json()
 
 
 def approve(case_id: str):

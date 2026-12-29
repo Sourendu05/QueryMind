@@ -11,6 +11,7 @@ import psycopg
 
 from app.benchmark import run_benchmark
 from app.db import connect
+from app.queries import QUERIES
 
 SQL = "UPDATE orders SET status = status WHERE id = 1"  # changes nothing
 AUTO_RELEASE = "120s"
@@ -88,8 +89,15 @@ def release() -> dict:
         return {"released": was_locked}
 
 
+def slow(query_id: str) -> dict:
+    """Run one approved test query many times, so it shows up as slow."""
+    result = run_benchmark(query_id)
+    return {"query_id": query_id, "title": QUERIES[query_id].title,
+            "median_ms": result.median_ms}
+
+
 def reset() -> dict:
-    """Remove the index and statistics, then run Q1 again so there is a slow query."""
+    """Remove the agent's indexes and the statistics, then run Q1 again."""
     release()  # first: a held lock would make removing the index wait
     with connect("app", autocommit=True) as conn:
         conn.execute(f"SET lock_timeout = '{MAX_WAIT}'")

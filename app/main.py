@@ -17,12 +17,12 @@ from fastapi.security import APIKeyHeader
 from psycopg.rows import dict_row
 from pydantic import BaseModel, BeforeValidator, Field
 
-from app import agents, cases, console, demo, executor
+from app import agents, cases, console, demo, executor, indexes, report, watcher
 from app.audit import audit
 from app.config import get_settings
 from app.db import check_connections, connect
 from app.policy import refuse_typed_sql
-from app.queries import CHANGES
+from app.queries import QUERIES
 from app.redact import remove_literals
 from app.tables import create_tables
 
@@ -58,6 +58,7 @@ def prepare_database() -> None:
 async def startup(app: FastAPI):
     """The code before `yield` runs once, when the API starts."""
     prepare_database()
+    watcher.start()
     yield
 
 
@@ -146,18 +147,39 @@ def me(role: str = Depends(any_user)) -> dict[str, str]:
     return {"role": role}
 
 
+def _view(case: dict) -> dict:
+    view = cases.case_view(case)
+    view["follow_up"] = cases.follow_up_of(view["case_id"])
+    return view
+
+
+def _known_case(case_id: str) -> dict:
+    case = cases.get_case(case_id)
+    if not case:
+        raise HTTPException(404, "unknown case")
+    return case
+
+
 @app.post("/cases", dependencies=[Depends(any_user)])
 def create_case(body: NewCase) -> dict:
     count_new_case()
-    return cases.case_view(cases.start_case(body.question))
+    return _view(cases.start_case(body.question))
+
+
+@app.get("/cases", dependencies=[Depends(any_user)])
+def list_cases() -> list[dict]:
+    """The newest cases, including those the watcher opened."""
+    return cases.list_cases()
 
 
 @app.get("/cases/{case_id}", dependencies=[Depends(any_user)])
 def read_case(case_id: str) -> dict:
-    case = cases.get_case(case_id)
-    if not case:
-        raise HTTPException(404, "unknown case")
-    return cases.case_view(case)
+    return _view(_known_case(case_id))
+
+
+@app.get("/cases/{case_id}/report", dependencies=[Depends(any_user)])
+def case_report(case_id: str) -> dict:
+    return {"markdown": report.build(_known_case(case_id))}
 
 
 def _answer(case_id: str, decision: str) -> dict:
@@ -167,7 +189,7 @@ def _answer(case_id: str, decision: str) -> dict:
         raise HTTPException(404, str(error))
     except executor.Conflict as error:
         raise HTTPException(409, str(error))
-    return cases.case_view(case)
+    return _view(case)
 
 
 @app.post("/cases/{case_id}/approve", dependencies=[Depends(approver_only)])
@@ -183,10 +205,12 @@ def reject(case_id: str) -> dict:
 @app.post("/changes/request")
 def request_change(body: ChangeRequest, role: str = Depends(any_user)) -> dict:
     """Nothing is ever executed here. Changes run only through an approved case."""
-    for change in CHANGES.values():
-        if body.sql == change.sql:
-            audit(None, "change_request:allow_listed", {"change_id": change.id}, actor=role)
-            return {"change_id": change.id, "executed": False,
+    for query in QUERIES.values():
+        if not query.known_index:
+            continue
+        if body.sql == indexes.make_spec(query.table, list(query.known_index)).sql:
+            audit(None, "change_request:allow_listed", {"test_query": query.id}, actor=role)
+            return {"test_query": query.id, "executed": False,
                     "note": "create a case and have it approved"}
     audit(None, "change_request:rejected",
           {"sql": remove_literals(body.sql)[:500]}, actor=role)
@@ -307,3 +331,16 @@ def demo_release() -> dict:
 @app.post("/demo/reset", dependencies=[Depends(approver_only)])
 def demo_reset() -> dict:
     return _demo_button("reset", demo.reset)
+
+
+@app.post("/demo/slow/{query_id}", dependencies=[Depends(approver_only)])
+def demo_slow(query_id: str) -> dict:
+    """Run one approved test query many times, so there is something to investigate."""
+    if query_id not in QUERIES:
+        raise HTTPException(404, "unknown test query")
+    return _demo_button("slow", lambda: demo.slow(query_id))
+
+
+@app.get("/demo/queries", dependencies=[Depends(any_user)])
+def demo_queries() -> list[dict]:
+    return [{"query_id": query.id, "title": query.title} for query in QUERIES.values()]

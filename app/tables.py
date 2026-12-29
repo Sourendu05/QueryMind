@@ -24,6 +24,13 @@ def create_tables() -> None:
              id text PRIMARY KEY,
              status text NOT NULL,
              updated_at timestamptz NOT NULL DEFAULT now())""",
+        # Added later, for the list of cases. Existing rows keep working without them.
+        """ALTER TABLE cases
+             ADD COLUMN IF NOT EXISTS question text,
+             ADD COLUMN IF NOT EXISTS source text,
+             ADD COLUMN IF NOT EXISTS signal text,
+             ADD COLUMN IF NOT EXISTS parent_id text,
+             ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now()""",
         # case_id is the primary key: one answer per case, so it is used only once.
         """CREATE TABLE IF NOT EXISTS approvals (
              case_id text PRIMARY KEY,

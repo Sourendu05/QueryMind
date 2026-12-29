@@ -27,11 +27,14 @@ class Settings(BaseModel):
     embedding_model: str = "gemini-embedding-2"
     embedding_dim: int = Field(768, gt=0, le=2000)
 
+    # Look for trouble every minute and open a case. Off: each case is a paid model call.
+    watcher: bool = False
+
 
 def get_settings() -> Settings:
     """Each setting comes from the environment variable with its name in capitals."""
     values = {}
     for name in Settings.model_fields:
-        if name.upper() in os.environ:
+        if os.environ.get(name.upper()):  # an empty line in .env means the default
             values[name] = os.environ[name.upper()]
     return Settings(**values)

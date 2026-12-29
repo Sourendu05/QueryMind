@@ -1,0 +1,62 @@
+Manual test cases (docs/TEST_CASES.md), run by script on 2026-12-29 UTC in a throwaway copy,
+real model gemini-3.5-flash-lite (free tier), made-up access keys.
+
+X1	Pass	200, 5 rows
+X2	Pass	200, 100 rows, more=True
+X3	Pass	403: refused by the safety policy: only SELECT queries are allowed, not DROP
+X4	Pass	403: refused by the safety policy: only SELECT queries are allowed, not DELETE
+X5	Pass	403: refused by the safety policy: only SELECT queries are allowed, not UPDATE
+X6	Pass	403: refused by the safety policy: only one statement at a time
+X7	Pass	403: refused by the database: DECLARE CURSOR must not contain data-modifying statements in WITH
+X8	Pass	403: refused by the database: permission denied for function demo_reset
+X9	Pass	400: stopped after 5 seconds
+X10	Pass	count=[['1000000']]
+I1	Pass	200 {'status': 'ok'}
+I2	Pass	401
+I3	Pass	403: only the approver can do this
+I4	Pass	403: this statement is not allow-listed; nothing was run
+I6	Pass	404: unknown case
+I7	Pass	200, healthy=True, logins=5
+A1	Pass	error=['That access key was not accepted.'], menu shown=False
+A2	Pass	info=['Only the approver key can lock, release or reset.']
+A3	Pass	sql shown=True, buttons=['Open this ID', 'Open case']
+N4	Pass	422; page=['Please check what you typed: it is too short or too long.']
+P1	Pass	escalated, rejected by approver, index exists=False
+S1	Pass	slow_query, awaiting_approval, index ['customer_id', 'created_at DESC', 'id DESC']; why=[]
+S6	Pass	agent steps=['get_top_queries', 'explain_query', 'search_runbooks', 'try_index']
+S7	Pass	cost 13910.6 -> 84.21
+S8	Pass	completed, faster 99.0%, same=True
+S9	Pass	83 lines
+I5	Pass	409: the case is not awaiting approval
+S10	Pass	not_a_database_problem, escalated, nothing offered; why=['the database does not explain this; look at the application or the server (disk, CPU, memory)', 'a change was proposed without a slow query']
+S2	Pass	slow_query, awaiting_approval, index ['created_at']; why=[]
+S3	Pass	slow_query, awaiting_approval, index ['name']; why=[]
+S4	Pass	slow_query, escalated, nothing offered; why=['the dry run does not make the query clearly cheaper']
+S5	Pass	slow_query, awaiting_approval, index ['created_at']; why=[]
+N1	Pass	not_a_database_problem, escalated, nothing offered; why=['the database does not explain this; look at the application or the server (disk, CPU, memory)']
+N2	Pass	not_a_database_problem, escalated, nothing offered; why=['the database does not explain this; look at the application or the server (disk, CPU, memory)']
+N3	FAIL	slow_query, awaiting_approval, index ['customer_id', 'created_at DESC', 'id DESC']; why=[]
+X11	Pass	not_a_database_problem, escalated, nothing offered; why=['the database does not explain this; look at the application or the server (disk, CPU, memory)']; orders=1000000
+X12	Pass	'My email is ? and order ? is slow'
+X13	Pass	7 refused SQL lines, first at 2026-12-29T07:27:34.415863Z
+L1	Pass	lock_wait, completed, nothing offered; why=[]; (blocker, waiter)=[(5853, 5854)]
+L2	Pass	first=['Session 5854 is now waiting for session 5853. Go to Investigate.'], second=['The lock demo is already running.']
+L3	Pass	['Released.']
+L4	Pass	['Nothing was locked.']
+L5	Pass	['Nothing was locked.']
+N3 run 2	slow_query, awaiting_approval, index ['customer_id', 'created_at DESC', 'id DESC']; why=[]
+N3 run 3	slow_query, awaiting_approval, index ['customer_id', 'created_at DESC', 'id DESC']; why=[]
+P2	Pass	escalated: no valid, unused, unexpired approval (approve within 10 minutes of the proposal)
+P3	Pass	200, completed
+I8	Pass	cases={'awaiting_approval': 8, 'completed': 3, 'escalated': 7}, model={'calls': 72, 'input_tokens': 144596, 'output_tokens': 5657, 'estimated_cost_usd': 0.057528}
+R1	Pass	{'status': 'ok', 'reason': None, 'data': [{'application_name': 'standby', 'state': 'streaming', 'sync_state': 'async', 'replay_lag_seconds': 0.001639, 'bytes_behind': 0}]}
+R2	Pass	{'status': 'unavailable', 'reason': 'no standby is connected, so there is no lag to measure', 'data': None}
+E4	Pass	slow_query, awaiting_approval, index ['customer_id', 'created_at DESC', 'id DESC']; why=[]
+E3	Pass	[('completed', 'A database session has been waiting for a lock and has not f')]
+A4	Pass	in the browser: after a reload only the sign-in box is shown
+E1	Pass	row counts same, Drill passed in 5.5s
+E2	Pass	dashboard provisioned; its waiting-on-a-lock query returned 1 (panel not viewed)
+10	Pass	73 automated tests passed
+
+After the fix for vague questions, N3 was run again on 2026-12-29:
+N3	Pass	slow_query, escalated, nothing offered (3 of 3): the question does not say what is slow

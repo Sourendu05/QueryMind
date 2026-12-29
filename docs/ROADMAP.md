@@ -3,6 +3,19 @@
 Written 29 December 2026, from the SP-08 handbook, the code at commit `be5a841`, tests on the
 lab database, and public projects. Sizes are **S** (small), **M** (medium), **L** (large).
 
+## Status, 29 December 2026
+
+The sections below describe the project **before** this work.
+
+- **Built:** A, B, C, D, E, F, H, I, J, the list of past cases, the equal-columns check and
+  the architecture document. See [ARCHITECTURE.md](ARCHITECTURE.md) and
+  [the scorecard](evidence/scorecard-after.txt): right action went from 9 of 30 to 27 of 30.
+- **Differences:** H opens a follow-up case instead of repeating inside one case. I is off
+  unless `WATCHER=on`.
+- **Not built:** G (needs the trainer), K and L (optional).
+- **Still open:** Step 0 (trainer questions, branch and pull request review, deployment),
+  demo recording and screenshots.
+
 ## 1. The short version
 
 - **What is good:** the safety design. Approval, one-time use, expiry, audit, least-privilege

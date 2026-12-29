@@ -7,9 +7,9 @@ import pytest
 
 from app import cases, demo, main
 from app.audit import audit
+from app.config import get_settings
 from app.db import connect
-from app.queries import CHANGES
-from tests.helpers import VIEWER, audit_lines, client
+from tests.helpers import Q1_INDEX, VIEWER, audit_lines, client
 
 
 def test_only_the_right_key_gets_in():
@@ -43,7 +43,9 @@ def test_text_the_database_cannot_store_is_still_handled(bad):
         headers = VIEWER | {"Content-Type": "application/json"}
         return client.post(path, content=body.replace("BAD", bad), headers=headers)
 
-    allowed = CHANGES["CHG1"].sql
+    allowed = Q1_INDEX.sql
+    reply = client.post("/changes/request", json={"sql": allowed}, headers=VIEWER)
+    assert reply.status_code == 200 and reply.json()["executed"] is False
     for path, sql, event in [("/changes/request", "DROP TABLE orders", "change_request:rejected"),
                              ("/changes/request", allowed, "change_request:rejected"),
                              ("/sql", "DROP TABLE orders", "sql:refused")]:
@@ -89,3 +91,8 @@ def test_lock_demo_gives_up_when_the_row_is_already_locked():
             demo.lock()
         other.rollback()
     assert demo.release() == {"released": False}
+
+
+def test_an_empty_setting_uses_the_default(monkeypatch):
+    monkeypatch.setenv("WATCHER", "")
+    assert get_settings().watcher is False

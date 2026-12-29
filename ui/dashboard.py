@@ -18,7 +18,13 @@ STATUS_LABELS = {
     "completed": "Completed",
     "escalated": "Escalated: a person needs to look",
 }
-DIAGNOSIS_LABELS = {"slow_query": "Slow query", "lock_wait": "Waiting on a lock"}
+DIAGNOSIS_LABELS = {
+    "slow_query": "Slow query",
+    "lock_wait": "Waiting on a lock",
+    "resource_pressure": "The server is under pressure",
+    "stale_statistics": "Dead rows or old statistics",
+    "not_a_database_problem": "Not a database problem",
+}
 
 
 # --- talking to the API ------------------------------------------------------
@@ -31,7 +37,8 @@ def send(method: str, path: str, key: str, **options) -> tuple[int, object]:
         reply = httpx.request(method, API_URL + path, headers={"X-API-Key": key},
                               timeout=180, **options)
     except httpx.TimeoutException:
-        return 0, "The API took too long. Check the case again before retrying."
+        return 0, ("The API is still working. Wait a moment, then look under 'Open an earlier "
+                   "case'. Do not approve twice.")
     except httpx.HTTPError:
         return 0, "Cannot reach the API. Is it running?"
     try:
@@ -70,15 +77,32 @@ def api(method: str, path: str, **options):
 
 def current_case() -> dict | None:
     """The case being worked on, read fresh from the API."""
-    with st.expander("Open another case by its ID"):
-        typed = st.text_input("Case ID").strip()
-        if st.button("Open case") and typed:
-            st.session_state.case_id = typed
+    with st.expander("Open an earlier case"):
+        earlier_cases()
     case_id = st.session_state.get("case_id")
     if not case_id:
         st.info("No case yet. Start one on the Investigate page.")
         return None
     return api("GET", f"/cases/{quote(case_id, safe='')}")
+
+
+def earlier_cases() -> None:
+    # Cases from older versions are not in the list, but their ID still opens them.
+    typed = st.text_input("Case ID").strip()
+    if st.button("Open this ID") and typed:
+        st.session_state.case_id = typed
+    rows = api("GET", "/cases")
+    if not rows:
+        st.write("No earlier cases.")
+        return
+    labels = {}
+    for row in rows:
+        status = STATUS_LABELS.get(row["status"], row["status"])
+        by = "" if row["source"] == "person" else f" (opened by {row['source']})"
+        labels[row["case_id"]] = f"{status}: {row['question'][:70]}{by}"
+    chosen = st.selectbox("Recent cases", list(labels), format_func=labels.get)
+    if st.button("Open case"):
+        st.session_state.case_id = chosen
 
 
 def show_status(case: dict) -> None:
@@ -94,8 +118,11 @@ def show_status(case: dict) -> None:
         st.write("**What you can try next** (nothing here runs by itself)")
         for text in steps:
             st.text(f"- {text}")
-    if "the index already exists" in reasons:
+    if any("already exists" in text for text in reasons):
         st.info("To run the story again, press Reset on the Demo controls page.")
+    if case.get("follow_up"):
+        st.info("The change did not help enough, so the agent looked again in a new case:")
+        st.code(case["follow_up"], language=None)
 
 
 # --- Investigate -------------------------------------------------------------
@@ -104,7 +131,7 @@ def investigate() -> None:
     st.header("Investigate")
     question = st.text_area("What is wrong?", SYMPTOM, max_chars=500)
     if st.button("Investigate", type="primary"):
-        with st.spinner("Collecting evidence..."):
+        with st.spinner("The agent is looking around..."):
             case = api("POST", "/cases", json={"question": question})
         if case:
             st.session_state.case_id = case["case_id"]
@@ -113,6 +140,7 @@ def investigate() -> None:
         return
     show_status(case)
     show_diagnosis(case)
+    show_steps(case)
     show_evidence(case)
     show_runbooks(case)
 
@@ -122,9 +150,17 @@ def show_diagnosis(case: dict) -> None:
     if not diagnosis:
         return
     st.write("**Diagnosis:**", DIAGNOSIS_LABELS.get(diagnosis["diagnosis"], "Unknown"))
+    st.text(diagnosis.get("answer", ""))
     st.write("**Evidence**")
     for line in diagnosis["evidence"]:
         st.text(f"- {line}")
+
+
+def show_steps(case: dict) -> None:
+    """Every tool call, in order. "agent" steps were chosen by the model."""
+    if case.get("trace"):
+        st.write("**What was looked at, step by step**")
+        st.dataframe(case["trace"])
 
 
 def show_evidence(case: dict) -> None:
@@ -192,6 +228,9 @@ def show_offer(offer: dict, diagnosis: dict) -> None:
     """What would run, and what it costs."""
     st.write("**Exact SQL that would run**")
     st.code(offer["sql"], language="sql", wrap_lines=True)
+    st.write("**Dry run** (the index does not exist yet)")
+    st.text(f"Planner cost {offer['cost_before']:.0f} now, {offer['cost_after']:.0f} with "
+            f"the index. Proof after approval: test query {offer['test_query']}.")
     st.write("**Risk:**", diagnosis["risk"].capitalize())
     st.write("**How to undo it**")
     st.code(diagnosis["rollback"], language=None)
@@ -229,6 +268,7 @@ def results() -> None:
     if not case:
         return
     show_status(case)
+    report_button(case["case_id"])
     run = case.get("execution") or {}
     before = run.get("before")
     after = run.get("after")
@@ -244,6 +284,14 @@ def results() -> None:
     st.bar_chart({"Run": ["1. Before", "2. After"],
                   "Median time (ms)": [before["median_ms"], after["median_ms"]]},
                  x="Run", y="Median time (ms)")
+
+
+def report_button(case_id: str) -> None:
+    """The whole case as one Markdown file, for the handover."""
+    report = api("GET", f"/cases/{quote(case_id, safe='')}/report")
+    if report:
+        st.download_button("Download the incident report", report["markdown"],
+                           file_name=f"incident-{case_id[:8]}.md")
 
 
 # --- Demo controls -----------------------------------------------------------
@@ -270,13 +318,29 @@ def demo_buttons() -> None:
         if done:
             st.success("Released." if done["released"] else "Nothing was locked.")
 
-    st.write("**Start again:** remove the index and run the slow query again.")
+    slow_query_button()
+
+    st.write("**Start again:** remove the agent's indexes and run the slow query again.")
     if st.button("Reset"):
         with st.spinner("Resetting..."):
             done = api("POST", "/demo/reset")
         if done:
             st.session_state.pop("case_id", None)
             st.success(f"Reset done. The slow query takes {done['q1_median_ms']} ms.")
+
+
+def slow_query_button() -> None:
+    st.write("**Another slow query:** run one test query many times, then ask about it.")
+    queries = api("GET", "/demo/queries")
+    if not queries:
+        return
+    titles = {query["query_id"]: query["title"].capitalize() for query in queries}
+    chosen = st.selectbox("Test query", list(titles), format_func=titles.get)
+    if st.button("Run it"):
+        done = api("POST", f"/demo/slow/{chosen}")
+        if done:
+            st.success(f"Done: {done['title']} takes {done['median_ms']} ms. "
+                       "Now describe it on the Investigate page.")
 
 
 def sql_box() -> None:
@@ -340,7 +404,7 @@ def totals() -> None:
     columns[1].metric("Input tokens", model["input_tokens"])
     columns[2].metric("Output tokens", model["output_tokens"])
     columns[3].metric("Estimated cost", "unknown" if cost is None else f"${cost}")
-    st.caption("Model figures count diagnosis calls only, not runbook search.")
+    st.caption("Model figures count the agent's calls, not runbook search.")
     st.write("**Cases by status**")
     st.dataframe([{"status": name, "cases": n} for name, n in metrics["cases"].items()])
     st.write("**Tool calls, time and errors**")

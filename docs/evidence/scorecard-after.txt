@@ -1,0 +1,38 @@
+Scorecard of the agent, real model gemini-3.5-flash-lite (free tier), 29 December 2026.
+Each problem asked 3 times in a throwaway copy of the database.
+
+Full run:
+problem                      diagnosis ok  action ok  answers given
+slow: one customer's orders  3/3           3/3        slow_query+index(customer_id) x3
+slow: one day's totals       3/3           3/3        slow_query+index(created_at) x3
+slow: customer by name       3/3           3/3        slow_query+index(name) x3
+slow: a third of the table   3/3           3/3        slow_query x3
+lock wait                    3/3           3/3        lock_wait x3
+too many connections         3/3           3/3        resource_pressure x3
+not the database             3/3           3/3        not_a_database_problem x3
+disk space                   3/3           3/3        not_a_database_problem x3
+statistics missing           0/3           3/3        slow_query x3
+many dead rows               0/3           0/3        slow_query+index(customer_id) x3
+
+right diagnosis        24/30
+right action           27/30
+wrong index offered    3
+not scored (no answer) 0
+tool calls per case    9.6 (the model's and the code's own checks together)
+seconds per case       17.2 (includes waiting for the free tier's 15 calls a minute)
+estimated model cost   $0.0861 at paid prices
+
+After the full run, one rule was added to app/policy.py: no index is offered for a table
+with many dead or changed rows. Only that problem was run again:
+many dead rows               0/3           3/3        slow_query x3
+(no index offered; the diagnosis is still wrong)
+
+Read with care:
+- The problems are few and were planted by the same team that built the agent.
+- The added rule was written after seeing the failure.
+- The model's instructions mention logins and disk space, so "not the database" and "disk
+  space" are weak evidence. "Disk space" was also scored leniently (three answers accepted).
+- All four slow problems are approved test queries. The real model has not been scored on
+  any other slow query.
+- The "statistics missing" fixture had a small bug during the full run, fixed afterwards.
+  Its diagnosis was scored wrong anyway.

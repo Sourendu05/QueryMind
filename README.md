@@ -1,7 +1,10 @@
 # QueryMind
 
-Finds why a PostgreSQL database is slow or blocked, asks a human to approve one fixed fix
-(adding an index), applies it, and measures again. All data is made up.
+An AI agent that investigates why a PostgreSQL database is slow or blocked. The model
+chooses read-only tools, tests an index idea without creating it, and asks a human to approve.
+The app then creates the index and measures again. All data is made up.
+
+How it works and what it may not do: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## First-time setup
 
@@ -26,11 +29,13 @@ You need Docker (Rancher Desktop or Docker Engine) and a Gemini API key.
 
 Run `docker compose restart api` again whenever you rerun `setup.sh`.
 
-A database created before the SQL box existed needs its login once (erases nothing):
+A database created by an older version needs this once (erases nothing):
 
 ```powershell
 docker compose up -d --build
 docker compose exec db bash -c 'psql -q -U postgres -d shopdb -v reader_pw="$MONITOR_PASSWORD" -f /opt/setup/reader.sql'
+docker compose exec db psql -U postgres -d shopdb -f /opt/setup/agent.sql
+docker compose exec api python -m app.rag ingest
 ```
 
 ## Use
@@ -38,14 +43,37 @@ docker compose exec db bash -c 'psql -q -U postgres -d shopdb -v reader_pw="$MON
 Open `http://localhost:8501` and sign in with a key from `.env`. The approver key can do
 everything; the viewer key can look and create cases.
 
-1. **Investigate:** describe the symptom. Read the evidence, plan and runbooks.
-2. **Proposal:** read the exact SQL, then Approve or Reject (approver). Approve within
-   10 minutes of the proposal; after that, investigate again.
-3. **Results:** compare the time before and after.
-4. **Demo controls:** make a lock wait, reset, and type your own SQL (SELECT only).
+1. **Investigate:** describe the symptom. Read the answer, every step the agent took, the
+   plan and the runbooks. Earlier cases are listed below the button.
+2. **Proposal:** read the exact SQL and the dry run, then Approve or Reject (approver).
+   Approve within 10 minutes of the proposal; after that, investigate again.
+3. **Results:** compare the time before and after, and download the incident report. If the
+   change did not help enough, the agent looks again in a follow-up case.
+4. **Demo controls:** make a lock wait, make another query slow, reset, and type your own
+   SQL (SELECT only).
 5. **Audit and metrics:** who did what, tool times, errors, tokens and cost.
 
 The same actions are available as an API at `http://localhost:8000/docs`.
+
+**Watcher (optional):** set `WATCHER=on` in `.env`, then run `docker compose up -d api`
+(a plain restart does not reread `.env`). Every minute it
+looks for a lock wait or a slow query and opens a case by itself, at most 4 an hour. It is
+off by default because every case is a paid model call.
+Reset and Approve run the slow query many times themselves, so the watcher may open a case
+for it right after them.
+
+## Scorecard
+
+Ten planted problems, each asked three times with the real model. It changes the database,
+so run it only in a throwaway copy, then delete the copy:
+
+```powershell
+docker compose -p qmscore up -d --build --wait db
+docker compose -p qmscore exec db bash /opt/setup/setup.sh
+docker compose -p qmscore exec db psql -U postgres -d shopdb -c "ALTER TABLE orders SET (autovacuum_enabled = false)"
+docker compose -p qmscore run --rm --build -e SCORECARD_OK=yes api python -m app.scorecard
+docker compose -p qmscore down -v
+```
 
 ## Standby (optional)
 
@@ -176,7 +204,10 @@ ends a running lock demo.
 - The role that creates the index must own the tables, so the database alone does not stop
   it from emptying them. The protection is that the code runs one fixed statement.
 - At most 10 new cases per minute.
-- The token and cost figures count diagnosis calls only, not runbook search.
+- The only change is a B-tree index on `orders` or `customers`. `ANALYZE` and `VACUUM` are
+  advised, never run.
+- The model can be wrong; see the scorecard for how often.
+- The token and cost figures count the agent's model calls, not runbook search.
 - The SQL box shows at most 100 rows and about 1 MB. One gigantic value can still make the
   API container restart, because its memory is limited to 512 MB.
 - On AWS, HTTPS ends at CloudFront. It reaches the server over plain HTTP, so keep the data
