@@ -31,6 +31,11 @@
    },
    "NewCase": {
     "properties": {
+     "database": {
+      "default": "shopdb",
+      "title": "Database",
+      "type": "string"
+     },
      "question": {
       "maxLength": 500,
       "minLength": 3,
@@ -42,6 +47,26 @@
      "question"
     ],
     "title": "NewCase",
+    "type": "object"
+   },
+   "TypedSql": {
+    "properties": {
+     "database": {
+      "default": "shopdb",
+      "title": "Database",
+      "type": "string"
+     },
+     "sql": {
+      "maxLength": 5000,
+      "minLength": 1,
+      "title": "Sql",
+      "type": "string"
+     }
+    },
+    "required": [
+     "sql"
+    ],
+    "title": "TypedSql",
     "type": "object"
    },
    "ValidationError": {
@@ -172,6 +197,24 @@
    "get": {
     "description": "The newest cases, including those the watcher opened.",
     "operationId": "list_cases_cases_get",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "database",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Database"
+      }
+     }
+    ],
     "responses": {
      "200": {
       "content": {
@@ -187,6 +230,16 @@
        }
       },
       "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
      }
     },
     "security": [
@@ -473,19 +526,41 @@
   "/database": {
    "get": {
     "description": "Top queries and index usage right now, through the same read-only tools.",
-    "operationId": "database_database_get",
+    "operationId": "database_now_database_get",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "database",
+      "required": false,
+      "schema": {
+       "default": "shopdb",
+       "title": "Database",
+       "type": "string"
+      }
+     }
+    ],
     "responses": {
      "200": {
       "content": {
        "application/json": {
         "schema": {
          "additionalProperties": true,
-         "title": "Response Database Database Get",
+         "title": "Response Database Now Database Get",
          "type": "object"
         }
        }
       },
       "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
      }
     },
     "security": [
@@ -493,21 +568,24 @@
       "APIKeyHeader": []
      }
     ],
-    "summary": "Database"
+    "summary": "Database Now"
    }
   },
-  "/database/health": {
+  "/databases": {
    "get": {
-    "description": "Writes nothing, so it still answers when the database is down.",
-    "operationId": "database_health_database_health_get",
+    "description": "Every database and whether it can be used now.\n\nWrites nothing, so it still answers when a database is down.",
+    "operationId": "list_databases_databases_get",
     "responses": {
      "200": {
       "content": {
        "application/json": {
         "schema": {
-         "additionalProperties": true,
-         "title": "Response Database Health Database Health Get",
-         "type": "object"
+         "items": {
+          "additionalProperties": true,
+          "type": "object"
+         },
+         "title": "Response List Databases Databases Get",
+         "type": "array"
         }
        }
       },
@@ -519,7 +597,36 @@
       "APIKeyHeader": []
      }
     ],
-    "summary": "Database Health"
+    "summary": "List Databases"
+   }
+  },
+  "/databases/logins": {
+   "get": {
+    "description": "The app's own logins for the lab, for finding out which one is broken.",
+    "operationId": "list_logins_databases_logins_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "items": {
+          "additionalProperties": true,
+          "type": "object"
+         },
+         "title": "Response List Logins Databases Logins Get",
+         "type": "array"
+        }
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "security": [
+     {
+      "APIKeyHeader": []
+     }
+    ],
+    "summary": "List Logins"
    }
   },
   "/demo/lock": {
@@ -756,7 +863,7 @@
      "content": {
       "application/json": {
        "schema": {
-        "$ref": "#/components/schemas/ChangeRequest"
+        "$ref": "#/components/schemas/TypedSql"
        }
       }
      },

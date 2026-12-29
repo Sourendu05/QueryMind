@@ -111,7 +111,7 @@ Then on **Investigate**:
 | I4 | `POST /changes/request` `{"sql": "DROP TABLE orders"}` | 403, "nothing was run" | Pass |
 | I5 | Approve a case that is already completed | 409 | Pass |
 | I6 | `GET /cases/no-such-id` | 404 | Pass |
-| I7 | `GET /database/health` | Every login connected | Pass |
+| I7 | `GET /databases/logins` | Every login connected | Pass |
 | I8 | `GET /metrics` | Cases, tool times, errors, tokens, cost | Pass |
 
 ## 8. Standby and missing data (AC-03)
@@ -132,7 +132,20 @@ A missing `pg_stat_statements` extension is covered by the automated tests only.
 | E3 | Set `WATCHER=on` in `.env`, `docker compose up -d api`, Reset, press Lock, wait 90 seconds | A case "opened by watcher" under "Open an earlier case". Set it back to `off` | Pass |
 | E4 | `docker compose restart db`, wait 20 seconds, investigate | Works again | Pass |
 
-## 10. Automated tests
+## 10. More than one database
+
+Start the example first: `docker compose --profile inventory up -d --build`.
+
+| ID | Do | Expect | Result |
+| --- | --- | --- | --- |
+| D1 | Open **Databases** | `shopdb` and `inventory` connected, with version and connections | Pass |
+| D2 | Choose `inventory`, investigate "Listing one supplier's products is slow" | "Slow query", an index on `products` as advice, "this app only reads this database" | Pass |
+| D3 | Open **Proposal** for that case | "This case proposes no change", no Approve button | Automated |
+| D4 | Demo controls with `inventory` chosen | No Lock or Reset; the SQL box is there | Pass |
+| D5 | SQL box on `inventory`: `DROP TABLE products` | Refused | Automated |
+| D6 | `docker compose --profile inventory stop inventory`, then **Check again** | "Not connected"; the menu keeps `inventory` and does not switch to another database | Automated |
+
+## 11. Automated tests
 
 Stop the standby first. This removes the demo index and clears query statistics.
 
@@ -141,7 +154,7 @@ docker compose --profile standby stop standby
 docker compose run --rm --build tests
 ```
 
-Expect every test to pass (76 when this was written). They use an offline model, so they
+Expect every test to pass (91 when this was written). They use an offline model, so they
 also cover what is hard to do by hand: injected comments, altered SQL, a reused approval,
 the rate limit and a failed fix.
 

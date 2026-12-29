@@ -10,4 +10,4 @@ SELECT g, 1 + floor(random() * 50000)::int,
        round((random() * 5000)::numeric, 2),
        timestamptz '2026-01-01' + random() * interval '360 days'
 FROM generate_series(1, 1000000) g;
-ANALYZE;
+VACUUM ANALYZE;  -- a new database is then as ready as an old one

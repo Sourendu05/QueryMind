@@ -6,13 +6,16 @@ tables, never as markdown, so it cannot add links or images to the page.
 
 import json
 import os
+import time
 from urllib.parse import quote
 
 import httpx
 import streamlit as st
 
 API_URL = os.environ.get("API_URL", "http://localhost:8000")
+LAB = "shopdb"
 SYMPTOM = "Finding a customer's orders is slow"
+STATUS_SECONDS = 120  # how long a status is remembered; an absent server is slow to check
 STATUS_LABELS = {
     "awaiting_approval": "Waiting for your approval",
     "completed": "Completed",
@@ -73,6 +76,47 @@ def api(method: str, path: str, **options):
     return None
 
 
+# --- which database ------------------------------------------------------------
+
+def load_databases(fresh: bool = False) -> list[dict]:
+    """Every database with its status. Remembered shortly: a remote check takes time."""
+    seen = st.session_state.get("databases")
+    if fresh or not seen or time.monotonic() - seen[0] > STATUS_SECONDS:
+        with st.spinner("Checking the databases..."):
+            rows = api("GET", "/databases")
+        if rows is None:
+            return []
+        st.session_state.databases = seen = (time.monotonic(), rows)
+    return seen[1]
+
+
+def choose_database() -> None:
+    """The sidebar menu. Only a person chooses; the model cannot."""
+    rows = load_databases()
+    working = [row["name"] for row in rows if row["connected"]]
+    before = st.session_state.get("database", LAB)
+
+    def label(name: str) -> str:
+        if name not in working:
+            return f"{name} (not connected)"
+        return name if name == LAB else f"{name} (read-only)"
+
+    # A database that was chosen stays chosen when its connection breaks. Falling back to
+    # another one would send the next question to the wrong database.
+    options = working if before in working else [before, *working]
+    chosen = st.sidebar.selectbox("Database", options, index=options.index(before),
+                                  format_func=label)
+    if chosen != before:
+        st.session_state.pop("case_id", None)  # a case belongs to one database
+    st.session_state.database = chosen
+    down = [row["name"] for row in rows if not row["connected"]]
+    if down:
+        st.sidebar.caption(f"Not connected: {', '.join(down)}. See the Databases page.")
+    if chosen != LAB:
+        st.sidebar.caption("Table names and cleaned query text of this database are sent to "
+                           "the AI model. Use only data you are allowed to share.")
+
+
 # --- pieces used on several pages --------------------------------------------
 
 def current_case() -> dict | None:
@@ -91,7 +135,7 @@ def earlier_cases() -> None:
     typed = st.text_input("Case ID").strip()
     if st.button("Open this ID") and typed:
         st.session_state.case_id = typed
-    rows = api("GET", "/cases")
+    rows = api("GET", "/cases", params={"database": st.session_state.database})
     if not rows:
         st.write("No earlier cases.")
         return
@@ -107,6 +151,7 @@ def earlier_cases() -> None:
 
 def show_status(case: dict) -> None:
     st.subheader(STATUS_LABELS.get(case["status"], case["status"]))
+    st.text(f"Database: {case['database']}")
     st.caption("Case ID")
     st.code(case["case_id"], language=None)
     reasons = (case.get("decision") or {}).get("reasons") or []
@@ -129,10 +174,15 @@ def show_status(case: dict) -> None:
 
 def investigate() -> None:
     st.header("Investigate")
-    question = st.text_area("What is wrong?", SYMPTOM, max_chars=500)
+    database = st.session_state.database
+    question = st.text_area(f"What is wrong with {database}?",
+                            SYMPTOM if database == LAB else "", max_chars=500,
+                            placeholder="Say what you were doing, for example: "
+                                        "listing one supplier's products is slow")
     if st.button("Investigate", type="primary"):
         with st.spinner("The agent is looking around..."):
-            case = api("POST", "/cases", json={"question": question})
+            case = api("POST", "/cases",
+                       json={"question": question, "database": database})
         if case:
             st.session_state.case_id = case["case_id"]
     case = current_case()
@@ -200,6 +250,48 @@ def show_runbooks(case: dict) -> None:
         if runbook["doc_id"] in cited:
             with st.expander(f"{runbook['doc_id']}, version {runbook['version']}"):
                 st.text(runbook["text"])
+
+
+# --- Databases ----------------------------------------------------------------
+
+def yes_no(value) -> str:
+    return "Yes" if value else "No"
+
+
+def databases_page() -> None:
+    st.header("Databases")
+    fresh = st.button("Check again")
+    rows = load_databases(fresh)
+    for row in rows:
+        show_database(row)
+    st.caption("To add a PostgreSQL database, list it in .env. The README shows how.")
+    with st.expander(f"Details: this app's own logins for {LAB}"):
+        st.write("The app uses a different login, with few rights, for each kind of work.")
+        if st.button("Check the logins"):
+            logins = api("GET", "/databases/logins")
+            if logins:
+                st.dataframe(logins)
+
+
+def show_database(row: dict) -> None:
+    with st.container(border=True):
+        st.subheader(row["name"])
+        if not row["connected"]:
+            st.error("Not connected")
+            st.text(f"Why: {row['problem']}")
+            return
+        st.success(f"Connected in {row['ms']} ms")
+        kind = "standby copy" if row["standby"] else "primary"
+        st.text(f"PostgreSQL {row['version'].split()[0]}, {kind}, {row['connections_used']} of "
+                f"{row['connections_maximum']} connections in use")
+        st.dataframe([{
+            "Encrypted": yes_no(row["encrypted"]),
+            "Finds slow queries": yes_no(row["query_statistics"]),
+            "Tests index ideas": yes_no(row["index_dry_run"]),
+            "SQL box": yes_no(row["sql_box"]),
+            "May be changed after approval": yes_no(row["access"] == "lab")}])
+        for warning in row["warnings"]:
+            st.text(f"Note: {warning}")
 
 
 # --- Proposal ----------------------------------------------------------------
@@ -298,7 +390,9 @@ def report_button(case_id: str) -> None:
 
 def demo_controls() -> None:
     st.header("Demo controls")
-    if st.session_state.role == "approver":
+    if st.session_state.database != LAB:
+        st.info(f"The demo buttons only work on {LAB}. Other databases are only read.")
+    elif st.session_state.role == "approver":
         demo_buttons()
     else:
         st.info("Only the approver key can lock, release or reset.")
@@ -344,14 +438,23 @@ def slow_query_button() -> None:
 
 
 def sql_box() -> None:
+    database = st.session_state.database
+    status = next((row for row in load_databases() if row["name"] == database), None)
+    if not status or not status["sql_box"]:
+        st.info(f"{database} has no login for the SQL box.")
+        return
     st.write("**Try your own SQL.** A SELECT shows its result. Anything that could change "
              "the database is refused.")
-    sql = st.text_area("SQL", "SELECT * FROM orders LIMIT 5", max_chars=5000)
-    st.caption("Examples to copy")
-    st.code("SELECT status, count(*) FROM orders GROUP BY status\n"
-            "DROP TABLE orders\nDELETE FROM orders", language="sql")
+    example = ("SELECT * FROM orders LIMIT 5" if database == LAB else
+               "SELECT table_name FROM information_schema.tables "
+               "WHERE table_schema = 'public'")
+    sql = st.text_area(f"SQL for {database}", example, max_chars=5000)
+    if database == LAB:
+        st.caption("Examples to copy")
+        st.code("SELECT status, count(*) FROM orders GROUP BY status\n"
+                "DROP TABLE orders\nDELETE FROM orders", language="sql")
     if st.button("Run SQL"):
-        result = api("POST", "/sql", json={"sql": sql})
+        result = api("POST", "/sql", json={"sql": sql, "database": database})
         if result:
             show_sql_result(result)
 
@@ -371,26 +474,9 @@ def show_sql_result(result: dict) -> None:
 
 def audit_and_metrics() -> None:
     st.header("Audit and metrics")
-    connection_check()
     totals()
     database_now()
     audit_log()
-
-
-def connection_check() -> None:
-    if not st.button("Check database connection"):
-        return
-    health = api("GET", "/database/health")
-    if not health:
-        return
-    if health["healthy"]:
-        st.success("Every login can connect to the database.")
-    else:
-        st.error("At least one login cannot connect.")
-    st.dataframe(health["logins"])
-    usage = health["connections"]
-    if usage:
-        st.write(f"Connections in use: {usage['used']} of {usage['maximum']}")
 
 
 def totals() -> None:
@@ -412,11 +498,11 @@ def totals() -> None:
 
 
 def database_now() -> None:
-    st.write("**Database right now**")
+    st.write(f"**{st.session_state.database} right now**")
     # A button, because reading these also runs tools and adds audit lines.
     if not st.button("Load top queries and index usage"):
         return
-    now = api("GET", "/database")
+    now = api("GET", "/database", params={"database": st.session_state.database})
     if not now:
         return
     top = now["top_queries"]
@@ -466,6 +552,7 @@ def sign_in() -> None:
 
 PAGES = {
     "Investigate": investigate,
+    "Databases": databases_page,
     "Proposal": proposal,
     "Results": results,
     "Demo controls": demo_controls,
@@ -479,6 +566,7 @@ if "key" not in st.session_state:
     sign_in()
     st.stop()  # nothing else is shown until the API accepts the key
 
+choose_database()
 page = st.sidebar.radio("Page", list(PAGES))
 st.sidebar.caption(f"Signed in as {st.session_state.role}")
 if "message" in st.session_state:

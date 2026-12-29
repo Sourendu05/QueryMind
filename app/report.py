@@ -27,6 +27,7 @@ def build(case: dict) -> str:
     decision = view["decision"] or {}
     execution = view["execution"] or {}
     lines = [f"# Incident report: case {view['case_id']}", "",
+             f"**Database:** {view['database']}", "",
              f"**Status:** {view['status']}", ""]
 
     def section(title: str, items: list) -> None:

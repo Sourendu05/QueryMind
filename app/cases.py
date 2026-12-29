@@ -11,7 +11,7 @@ from psycopg.rows import dict_row
 
 from app import agents, executor
 from app.audit import set_status
-from app.db import connect
+from app.db import LAB, connect
 from app.redact import clean_text
 from app.tables import create_tables
 
@@ -44,16 +44,19 @@ def get_case(case_id: str) -> dict:
 
 
 def start_case(question: str, source: str = "person", signal: str | None = None,
-               parent_id: str | None = None) -> dict:
+               parent_id: str | None = None, database: str = LAB) -> dict:
     """Investigate a symptom. Stops at the end, or where a human must answer."""
     case_id = str(uuid.uuid4())
     question = clean_text(question)
-    set_status(case_id, "received", {"question": question, "source": source})
+    set_status(case_id, "received", {"question": question, "source": source,
+                                      "database": database})
     with connect("agent") as conn:  # for the list of cases; updated_at is left alone
         conn.execute(
-            "UPDATE cases SET question = %s, source = %s, signal = %s, parent_id = %s"
-            " WHERE id = %s", (question, source, signal, parent_id, case_id))
-    start = {"case_id": case_id, "question": question, "status": "received", "facts": {}}
+            "UPDATE cases SET question = %s, source = %s, signal = %s, parent_id = %s,"
+            " database = %s WHERE id = %s",
+            (question, source, signal, parent_id, database, case_id))
+    start = {"case_id": case_id, "database": database, "question": question,
+             "status": "received", "facts": {}}
     with workflow() as graph:
         try:
             graph.invoke(start, _config(case_id))
@@ -62,14 +65,16 @@ def start_case(question: str, source: str = "person", signal: str | None = None,
         return graph.get_state(_config(case_id)).values
 
 
-def list_cases(limit: int = 20) -> list[dict]:
-    """The newest cases first."""
+def list_cases(limit: int = 20, database: str | None = None) -> list[dict]:
+    """The newest cases first, of one database or of all."""
     with connect("agent") as conn:
         cursor = conn.cursor(row_factory=dict_row)
         return cursor.execute(
-            "SELECT id AS case_id, status, question, source, parent_id, created_at"
-            " FROM cases WHERE question IS NOT NULL ORDER BY created_at DESC LIMIT %s",
-            (limit,)).fetchall()
+            "SELECT id AS case_id, database, status, question, source, parent_id, created_at"
+            " FROM cases WHERE question IS NOT NULL"
+            " AND (%(database)s::text IS NULL OR database = %(database)s)"
+            " ORDER BY created_at DESC LIMIT %(limit)s",
+            {"database": database, "limit": limit}).fetchall()
 
 
 def follow_up_of(case_id: str) -> str | None:
@@ -93,7 +98,7 @@ def answer_case(case_id: str, decision: str) -> dict:
 
         # Saved first: only one answer per case can ever be stored.
         executor.save_answer(case_id, decision, executor.spec_of(proposal),
-                             saved.values["sql_hash"])
+                             saved.values["sql_hash"], agents.database_of(saved.values))
         try:
             graph.invoke(Command(resume={"decision": decision}), _config(case_id))
         except Exception as error:
@@ -114,7 +119,7 @@ def _rethink_if_it_did_not_help(case: dict) -> None:
                            (case["case_id"],)).fetchone()
     if row and row[0] is None:  # a follow-up never opens another one
         start_case(FOLLOW_UP + case["question"], source="follow-up",
-                   parent_id=case["case_id"])
+                   parent_id=case["case_id"], database=agents.database_of(case))
 
 
 def _close_stuck_case(graph, case_id: str, why: str) -> None:
@@ -160,6 +165,7 @@ def case_view(case: dict) -> dict:
     view = {}
     for key in ("case_id", "status", "question", "diagnosis", "decision", "usage", "execution"):
         view[key] = case.get(key)
+    view["database"] = agents.database_of(case)
     for key in ("trace", "blockers", "plan", "execution_ms", "query_stats", "tables",
                 "indexes", "connections", "replication", "runbooks", "dry_run"):
         view[key] = facts.get(key)
@@ -179,8 +185,10 @@ def command_line() -> None:
     create_tables()
     if len(arguments) == 2 and arguments[0] == "--show":
         case = get_case(arguments[1])
+    elif len(arguments) == 3 and arguments[0] == "--database":
+        case = start_case(arguments[2], database=arguments[1])
     elif len(arguments) == 1:
         case = start_case(arguments[0])
     else:
-        sys.exit('usage: python -m app.agents "question" | --show CASE_ID')
+        sys.exit('usage: python -m app.agents [--database NAME] "question" | --show CASE_ID')
     print(json.dumps(case_view(case), indent=2, default=str))

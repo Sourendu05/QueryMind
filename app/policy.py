@@ -163,7 +163,8 @@ def _check_index(answer: Diagnosis, facts: dict) -> tuple[Proposal | None, str, 
         return (None, "the question does not say what is slow; describe what you were doing",
                 [])
     try:
-        spec = indexes.make_spec(answer.table, answer.columns)
+        spec = indexes.make_spec(answer.table, answer.columns,
+                                 any_table=bool(facts.get("read_only")))
     except ValueError as problem:
         return None, str(problem), []
     # Fix a neglected table first: its statistics make the dry run unreliable.
@@ -178,10 +179,13 @@ def _check_index(answer: Diagnosis, facts: dict) -> tuple[Proposal | None, str, 
     if not dry_run["index_used"] or dry_run["cheaper_percent"] < MIN_CHEAPER:
         return None, "the dry run does not make the query clearly cheaper", []
 
+    advice = [f"A person can test and run: {spec.sql};"]
+    if facts.get("read_only"):
+        return (None, "this app only reads this database, so it offers nothing to approve",
+                advice)
     query = QUERIES.get(facts["query_stats"][0]["query_id"])
     if query is None or query.table != spec.table:
-        return (None, "no approved test query can measure this index",
-                [f"A person can test and run: {spec.sql};"])
+        return None, "no approved test query can measure this index", advice
     proposal = Proposal(table=spec.table, columns=list(spec.columns), test_query=query.id,
                         cost_before=dry_run["cost_before"], cost_after=dry_run["cost_after"])
     return proposal, "", []

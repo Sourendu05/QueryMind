@@ -1,7 +1,8 @@
 """Read-only tools, offered through MCP (Model Context Protocol). The agent picks from these.
 
-The database tools log in as sp08_monitor. search_runbooks is the exception: the
-runbooks are in the app's database, so app/rag.py uses sp08_agent.
+The database tools use the read-only "monitor" login of the database the case is about.
+The app sets that database around the call (app/db.py); it is not an argument, so the
+model cannot choose it. search_runbooks always reads the app's own database.
 
 No tool changes anything. try_index only asks "what if this index existed?".
 
@@ -20,10 +21,11 @@ from psycopg.rows import dict_row
 from pydantic import BaseModel
 
 from app import indexes, rag
-from app.db import connect
+from app.db import LAB, connect, current_database
 from app.policy import refuse_typed_sql
 from app.queries import QUERIES
 from app.redact import remove_literals
+from app.databases import PLAN_VERSION
 from app.tables import create_tables
 
 server = MCPServer("querymind-readonly")
@@ -36,6 +38,7 @@ APPLICATION_QUERIES = (
     " AND query !~* '(pg_|hypopg|demo_reset|current_setting|information_schema|to_regclass)'"
     " AND query !~* '^select \\$1$'"
 )
+NO_GENERIC_PLAN = "planning a stored query needs PostgreSQL 16 or newer"
 NO_STATISTICS = ("pg_stat_statements is not installed in this database or not loaded by "
                  "the server")
 
@@ -55,6 +58,9 @@ def tool(function):
             return function(**arguments)
         except (errors.UndefinedTable, errors.ObjectNotInPrerequisiteState):
             return ToolResult(status="unavailable", reason=NO_STATISTICS)
+        except errors.InsufficientPrivilege:
+            return ToolResult(status="unavailable",
+                              reason="the login may not read what this tool needs")
         except Exception as error:
             # Only the error type: database messages can contain values.
             return ToolResult(status="error", reason=type(error).__name__)
@@ -90,7 +96,12 @@ def handle_of(queryid: int) -> str:
 
 
 def approved_id(query_text: str) -> str | None:
-    """The ID of the approved test query with this text, if there is one."""
+    """The ID of the approved test query with this text, if there is one.
+
+    Test queries belong to the lab. Anywhere else no query is ever run.
+    """
+    if current_database() != LAB:
+        return None
     cleaned = remove_literals(query_text)
     for query in QUERIES.values():
         if remove_literals(query.sql) == cleaned:
@@ -100,6 +111,10 @@ def approved_id(query_text: str) -> str | None:
 
 class Unplannable(Exception):
     pass
+
+
+def _cannot_plan(conn, approved: str | None) -> bool:
+    return not approved and conn.info.server_version < PLAN_VERSION
 
 
 def _sql_to_plan(handle: str) -> tuple[str, str | None]:
@@ -172,6 +187,8 @@ def explain_query(handle: str) -> ToolResult:
         # Only an approved test query is really run (ANALYZE). Others are only planned.
         options = "ANALYZE, BUFFERS" if approved else "GENERIC_PLAN"
         with connect("monitor", autocommit=True) as conn:
+            if _cannot_plan(conn, approved):
+                return ToolResult(status="unavailable", reason=NO_GENERIC_PLAN)
             plan = _plan(conn, sql, options)
     except Unplannable as problem:
         return ToolResult(status="rejected", reason=str(problem))
@@ -187,7 +204,7 @@ def try_index(handle: str, table: str, columns: list[str]) -> ToolResult:
     Give the query handle, the table, and 1 to 3 columns in order ("name" or "name DESC").
     """
     try:
-        spec = indexes.make_spec(table, columns)
+        spec = indexes.make_spec(table, columns, any_table=current_database() != LAB)
     except ValueError as problem:
         return ToolResult(status="rejected", reason=str(problem))
     problem = indexes.database_problem(spec)
@@ -199,6 +216,8 @@ def try_index(handle: str, table: str, columns: list[str]) -> ToolResult:
         options = "COSTS" if approved else "GENERIC_PLAN"
         # A hypothetical index exists only inside this one connection.
         with connect("monitor", autocommit=True) as conn:
+            if _cannot_plan(conn, approved):
+                return ToolResult(status="unavailable", reason=NO_GENERIC_PLAN)
             before = _plan(conn, sql, options)["Plan"]
             name = conn.execute("SELECT indexname FROM hypopg_create_index(%s)",
                                 (spec.sql,)).fetchone()[0]
@@ -206,12 +225,15 @@ def try_index(handle: str, table: str, columns: list[str]) -> ToolResult:
             conn.execute("SELECT hypopg_reset()")
     except Unplannable as problem:
         return ToolResult(status="rejected", reason=str(problem))
+    except errors.UndefinedFunction:
+        return ToolResult(status="unavailable", reason="HypoPG is not installed in this "
+                          "database, so an index cannot be tested")
 
     cost_before, cost_after = before["Total Cost"], after["Total Cost"]
     return ToolResult(status="ok", data={
         "handle": handle, "table": spec.table, "columns": list(spec.columns),
         "query_id": approved, "cost_before": cost_before, "cost_after": cost_after,
-        "cheaper_percent": round((cost_before - cost_after) / cost_before * 100, 1),
+        "cheaper_percent": round((cost_before - cost_after) / max(cost_before, 0.01) * 100, 1),
         "index_used": name in _node_values(after, "Index Name")})
 
 
@@ -247,7 +269,9 @@ def find_blockers() -> ToolResult:
 
 @tool
 def get_index_usage() -> ToolResult:
-    """The tables (columns, rows, dead and changed rows) and their indexes."""
+    """The 30 largest tables (columns, rows, dead and changed rows) and their indexes."""
+    largest = ("(SELECT relid FROM pg_stat_user_tables"
+               " ORDER BY pg_table_size(relid) DESC LIMIT 30)")
     tables = run_select(
         "SELECT relname AS table, n_live_tup AS live_rows, seq_scan, seq_tup_read, idx_scan,"
         " n_dead_tup AS dead_rows, n_mod_since_analyze AS changed_since_analyze,"
@@ -255,12 +279,13 @@ def get_index_usage() -> ToolResult:
         " greatest(last_analyze, last_autoanalyze)::text AS last_analyzed,"
         " (SELECT string_agg(attname, ', ' ORDER BY attnum) FROM pg_attribute a"
         "   WHERE a.attrelid = relid AND attnum > 0 AND NOT attisdropped) AS columns"
-        " FROM pg_stat_user_tables ORDER BY relname")
+        f" FROM pg_stat_user_tables WHERE relid IN {largest} ORDER BY relname")
     index_rows = run_select(
         "SELECT relname AS table, indexrelname AS index, idx_scan AS scans,"
         " pg_relation_size(indexrelid) AS bytes, pg_get_indexdef(indexrelid) AS definition,"
         " (SELECT indisvalid FROM pg_index i WHERE i.indexrelid = s.indexrelid) AS valid"
-        " FROM pg_stat_user_indexes s ORDER BY relname, indexrelname")
+        f" FROM pg_stat_user_indexes s WHERE relid IN {largest}"
+        " ORDER BY relname, indexrelname")
     for index in index_rows:
         index["definition"] = remove_literals(index["definition"])
     return ToolResult(status="ok", data={"tables": tables, "indexes": index_rows})
@@ -274,8 +299,12 @@ def get_replication_status() -> ToolResult:
     rows = run_select(
         "SELECT application_name, state, sync_state,"
         " extract(epoch FROM replay_lag)::float AS replay_lag_seconds,"
-        " pg_wal_lsn_diff(pg_current_wal_lsn(), replay_lsn)::bigint AS bytes_behind"
+        " pg_wal_lsn_diff(CASE WHEN pg_is_in_recovery() THEN pg_last_wal_replay_lsn()"
+        "   ELSE pg_current_wal_lsn() END, replay_lsn)::bigint AS bytes_behind"
         " FROM pg_stat_replication WHERE application_name <> 'pg_basebackup'")
+    if not rows and run_select("SELECT pg_is_in_recovery() AS standby")[0]["standby"]:
+        return ToolResult(status="unavailable", reason="this server is itself a standby; "
+                          "choose its primary to see how far behind it is")
     if not rows:
         return ToolResult(status="unavailable",
                           reason="no standby is connected, so there is no lag to measure")

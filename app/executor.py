@@ -7,7 +7,7 @@ import psycopg
 from app import indexes
 from app.audit import audit
 from app.benchmark import run_benchmark
-from app.db import connect
+from app.db import LAB, connect
 
 APPROVAL_MINUTES = 10
 MIN_IMPROVEMENT = 0.20  # 20% faster
@@ -24,13 +24,13 @@ def spec_of(proposal: dict) -> indexes.IndexSpec:
     return indexes.make_spec(proposal["table"], proposal["columns"])
 
 
-def sql_hash(spec: indexes.IndexSpec) -> str:
-    """A fingerprint of the SQL. If the SQL changes, the fingerprint changes."""
-    return hashlib.sha256(spec.sql.encode()).hexdigest()
+def sql_hash(spec: indexes.IndexSpec, database: str = LAB) -> str:
+    """A fingerprint of the database and the SQL. If either changes, it changes."""
+    return hashlib.sha256(f"{database}\n{spec.sql}".encode()).hexdigest()
 
 
 def save_answer(case_id: str, decision: str, spec: indexes.IndexSpec,
-                proposed_hash: str) -> None:
+                proposed_hash: str, database: str = LAB) -> None:
     """Store approve or reject. A second answer for the same case is refused.
 
     The time limit counts from the proposal (when the case last changed status), so an
@@ -40,18 +40,19 @@ def save_answer(case_id: str, decision: str, spec: indexes.IndexSpec,
         # shortcut: one shared approver key, so the approver is only "approver";
         # add user accounts when more than one person approves.
         row = conn.execute(
-            "INSERT INTO approvals (case_id, decision, action, target, sql_hash, approver,"
-            " expires_at) VALUES (%s, %s, 'create_index', %s, %s, 'approver',"
+            "INSERT INTO approvals (case_id, database, decision, action, target, sql_hash,"
+            " approver, expires_at) VALUES (%s, %s, %s, 'create_index', %s, %s, 'approver',"
             " (SELECT updated_at FROM cases WHERE id = %s) + make_interval(mins => %s))"
             " ON CONFLICT (case_id) DO NOTHING RETURNING case_id",
-            (case_id, decision, spec.table, proposed_hash, case_id,
+            (case_id, database, decision, spec.table, proposed_hash, case_id,
              APPROVAL_MINUTES)).fetchone()
     if row is None:
         raise Conflict("this case was already answered")
-    audit(case_id, f"approval:{decision}", {"sql": spec.sql}, actor="approver")
+    audit(case_id, f"approval:{decision}", {"database": database, "sql": spec.sql},
+          actor="approver")
 
 
-def claim(case_id: str, spec: indexes.IndexSpec) -> bool:
+def claim(case_id: str, spec: indexes.IndexSpec, database: str = LAB) -> bool:
     """Use up the approval. True only if every condition holds, and only once.
 
     It is a single UPDATE, so two requests at the same moment cannot both win.
@@ -62,8 +63,9 @@ def claim(case_id: str, spec: indexes.IndexSpec) -> bool:
             " WHERE a.case_id = %s AND c.id = a.case_id AND c.status = 'executing'"
             " AND a.decision = 'approved' AND a.used_at IS NULL AND a.expires_at > now()"
             " AND a.action = 'create_index' AND a.target = %s AND a.sql_hash = %s"
+            " AND a.database = %s AND c.database = a.database"
             " RETURNING a.case_id",
-            (case_id, spec.table, sql_hash(spec))).fetchone()
+            (case_id, spec.table, sql_hash(spec, database), database)).fetchone()
     return row is not None
 
 
@@ -80,11 +82,13 @@ def _refused(case_id: str, reason: str) -> dict:
     return {"executed": False, "reason": reason}
 
 
-def execute(case_id: str, proposal: dict, proposed_hash: str) -> dict:
+def execute(case_id: str, proposal: dict, proposed_hash: str, database: str = LAB) -> dict:
     """Measure, check everything again, then run the statement. Never retried."""
+    if database != LAB:
+        return _refused(case_id, "this app only reads this database")
     try:
         spec = spec_of(proposal)  # checks the table and column names again
-        if proposed_hash != sql_hash(spec):
+        if proposed_hash != sql_hash(spec, database):
             return _refused(case_id, "the SQL changed since it was proposed")
         before = run_benchmark(proposal["test_query"])
         if index_exists(spec.name):
@@ -92,7 +96,7 @@ def execute(case_id: str, proposal: dict, proposed_hash: str) -> dict:
         problem = indexes.database_problem(spec)
         if problem:
             return _refused(case_id, problem)
-        if not claim(case_id, spec):  # the last check before the change
+        if not claim(case_id, spec, database):  # the last check before the change
             return _refused(case_id, "no valid, unused, unexpired approval (approve within "
                                      f"{APPROVAL_MINUTES} minutes of the proposal)")
         with connect("change", autocommit=True) as conn:
@@ -100,7 +104,7 @@ def execute(case_id: str, proposal: dict, proposed_hash: str) -> dict:
     except (psycopg.Error, RuntimeError, ValueError) as error:
         return _refused(case_id, f"failed: {type(error).__name__}")
 
-    audit(case_id, "executed", {"sql": spec.sql}, actor="executor")
+    audit(case_id, "executed", {"database": database, "sql": spec.sql}, actor="executor")
     return {"executed": True, "before": before.model_dump(exclude={"timings_ms"})}
 
 

@@ -17,10 +17,11 @@ from fastapi.security import APIKeyHeader
 from psycopg.rows import dict_row
 from pydantic import BaseModel, BeforeValidator, Field
 
-from app import agents, cases, console, demo, executor, indexes, report, watcher
+from app import (agents, cases, console, databases, demo, executor, indexes, report,
+                 watcher)
 from app.audit import audit
 from app.config import get_settings
-from app.db import check_connections, connect
+from app.db import LAB, NotConfigured, connect, using
 from app.policy import refuse_typed_sql
 from app.queries import QUERIES
 from app.redact import remove_literals
@@ -112,10 +113,30 @@ Text = Annotated[str, BeforeValidator(_storable)]
 
 class NewCase(BaseModel):
     question: Text = Field(min_length=3, max_length=500)
+    database: Text = LAB
 
 
 class ChangeRequest(BaseModel):
     sql: Text = Field(min_length=1, max_length=5000)
+
+
+class TypedSql(ChangeRequest):
+    database: Text = LAB
+
+
+def _known_database(name: str) -> str:
+    if name not in databases.names():
+        raise HTTPException(404, "unknown database")
+    return name
+
+
+def _reachable_database(name: str) -> str:
+    """Refuse before a paid model call is made for a database nobody can reach."""
+    if _known_database(name) != LAB:
+        state = databases.check(name)
+        if not state["connected"]:
+            raise HTTPException(503, f"cannot use {name}: {state['problem']}")
+    return name
 
 
 # --- cases -------------------------------------------------------------------
@@ -162,14 +183,15 @@ def _known_case(case_id: str) -> dict:
 
 @app.post("/cases", dependencies=[Depends(any_user)])
 def create_case(body: NewCase) -> dict:
+    database = _reachable_database(body.database)
     count_new_case()
-    return _view(cases.start_case(body.question))
+    return _view(cases.start_case(body.question, database=database))
 
 
 @app.get("/cases", dependencies=[Depends(any_user)])
-def list_cases() -> list[dict]:
+def list_cases(database: str | None = None) -> list[dict]:
     """The newest cases, including those the watcher opened."""
-    return cases.list_cases()
+    return cases.list_cases(database=database)
 
 
 @app.get("/cases/{case_id}", dependencies=[Depends(any_user)])
@@ -233,15 +255,19 @@ def _sql_error(error: psycopg.Error) -> HTTPException:
 
 
 @app.post("/sql")
-def run_typed_sql(body: ChangeRequest, role: str = Depends(any_user)) -> dict:
+def run_typed_sql(body: TypedSql, role: str = Depends(any_user)) -> dict:
     """Show the result of a SELECT a person typed. Everything else is refused."""
-    note = {"sql": remove_literals(body.sql)[:500]}
+    database = _known_database(body.database)
+    note = {"database": database, "sql": remove_literals(body.sql)[:500]}
     reason = refuse_typed_sql(body.sql)
     if reason:
         audit(None, "sql:refused", note, actor=role)
         raise HTTPException(403, f"refused by the safety policy: {reason}")
     try:
-        result = console.run_select_typed(body.sql)
+        with using(database):
+            result = console.run_select_typed(body.sql)
+    except NotConfigured as problem:
+        raise HTTPException(409, str(problem))
     except psycopg.Error as error:
         audit(None, "sql:refused", note | {"code": error.sqlstate}, actor=role)
         raise _sql_error(error)
@@ -293,17 +319,27 @@ def metrics() -> dict:
             "model": model}
 
 
-@app.get("/database/health", dependencies=[Depends(any_user)])
-def database_health() -> dict:
-    """Writes nothing, so it still answers when the database is down."""
-    return check_connections()
+@app.get("/databases", dependencies=[Depends(any_user)])
+def list_databases() -> list[dict]:
+    """Every database and whether it can be used now.
+
+    Writes nothing, so it still answers when a database is down.
+    """
+    return databases.check_all()
+
+
+@app.get("/databases/logins", dependencies=[Depends(any_user)])
+def list_logins() -> list[dict]:
+    """The app's own logins for the lab, for finding out which one is broken."""
+    return databases.check_logins()
 
 
 @app.get("/database", dependencies=[Depends(any_user)])
-def database() -> dict:
+def database_now(database: str = LAB) -> dict:
     """Top queries and index usage right now, through the same read-only tools."""
-    return {"top_queries": agents.call_tool("get_top_queries"),
-            "index_usage": agents.call_tool("get_index_usage")}
+    _known_database(database)
+    return {"top_queries": agents.call_tool("get_top_queries", database=database),
+            "index_usage": agents.call_tool("get_index_usage", database=database)}
 
 
 # --- demo buttons (for humans, never tools) ----------------------------------

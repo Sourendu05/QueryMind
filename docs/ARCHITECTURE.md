@@ -20,7 +20,8 @@ flowchart TD
     agent <-->|search text and runbooks| gemini[[Gemini embeddings]]
     agent -->|MCP, read-only| tools[tools: queries, plans, dry run, locks, connections, replication, runbooks]
     checks --> tools
-    tools -->|sp08_monitor| shopdb[(shopdb)]
+    tools -->|sp08_monitor| shopdb[(shopdb: the lab)]
+    tools -->|read-only login| others[(other PostgreSQL databases, local or remote)]
     executor -->|sp08_change| shopdb
     api -->|sp08_agent| agentdb[(agentdb: cases, approvals, audit, runbooks)]
 ```
@@ -43,7 +44,19 @@ flowchart TD
 | App to the model provider and to Gemini (leaves the machine) | The question, tool results, runbook text | Emails, numbers and quoted words are removed from the question; values and comments are removed from query text |
 | Model to app | Tool calls and one typed answer | The model is untrusted: it can only call read-only tools and name a table and columns. Code checks the names and writes the SQL |
 | Database text to model | Query text, comments, lock sessions | Treated as data; values and comments removed; nothing in it can approve or run a change |
+| App to a remote database | SQL, a password | Encrypted, with a checked certificate unless `.env` says otherwise. The login should be read-only; the Databases page warns if it is not |
 | App to database | SQL | Five logins with few rights. The admin password never reaches the app |
+
+## More than one database
+
+- `shopdb` is the lab. Any other database is listed in `.env` and is only read.
+- A person chooses the database. It is saved with the case, and code sets it around each tool
+  call (`using` in `app/db.py`). It is not a tool argument, so the model cannot choose it.
+- For another database `connect` gives only the read-only logins and sets read-only mode and
+  a 5 second limit itself. The change login exists for the lab alone.
+- Stored queries there are only planned, never run, even if their text equals a test query.
+- An approval and its SQL fingerprint include the database.
+- The app's own records always stay in `agentdb`.
 
 ## What can change the database
 
@@ -85,6 +98,9 @@ passes only if the rows are the same and the median is at least 20% lower.
 ## Known limitations
 
 - Only B-tree indexes, on two tables. No query rewrites.
+- Other databases: PostgreSQL only, advice only, index ideas only for tables in the `public`
+  schema with small-letter names. The 30 largest tables are looked at.
+- The watcher and the demo buttons work on `shopdb` only.
 - `ANALYZE` and `VACUUM` are only advised, never run.
 - A query the app did not approve can be planned and tried, but an index for it is advice
   only, because nothing can measure it.

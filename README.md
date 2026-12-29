@@ -55,6 +55,8 @@ everything; the viewer key can look and create cases.
    SQL (SELECT only).
 5. **Audit and metrics:** who did what, tool times, errors, tokens and cost.
 
+**Choose the database** in the menu on the left. **Databases** shows which ones are connected.
+
 The same actions are available as an API at `http://localhost:8000/docs`.
 
 **Watcher (optional):** set `WATCHER=on` in `.env`, then run `docker compose up -d api`
@@ -63,6 +65,52 @@ looks for a lock wait or a slow query and opens a case by itself, at most 4 an h
 off by default because every case is a paid model call.
 Reset and Approve run the slow query many times themselves, so the watcher may open a case
 for it right after them.
+
+## Other databases
+
+The agent can also look at other PostgreSQL databases, on this computer or far away. It only
+**reads** them: it diagnoses and advises, and never offers an Approve button. PostgreSQL 14
+or newer; 16 or newer to show plans and test index ideas.
+
+**Try the example.** A second server with warehouse data (`inventory`):
+
+```powershell
+docker compose --profile inventory up -d --build
+```
+
+Choose `inventory` in the menu and ask why listing one supplier's products is slow. To stop
+it: `docker compose --profile inventory stop inventory`. The standby (below) also appears.
+
+**Add your own.**
+
+1. An administrator of that database runs [db/other_database.sql](db/other_database.sql) in
+   it once. It creates a read-only login and changes no data. The command is in the file.
+2. Add it to `.env`. The name is your choice (small letters, digits, `_`); here it is `crm`:
+
+   ```text
+   OTHER_DATABASES=inventory,standby,crm
+   DB_CRM_HOST=db.example.com
+   DB_CRM_PORT=5432
+   DB_CRM_DATABASE=crm
+   DB_CRM_USER=querymind_monitor
+   DB_CRM_PASSWORD=
+   ```
+
+   For the SQL box, also set `DB_CRM_READER_USER` and `DB_CRM_READER_PASSWORD`.
+3. Run `docker compose up -d api`, then open the **Databases** page.
+
+- **Encryption:** by default the connection must be encrypted and the server must prove its
+  identity (`verify-full`). If the server uses its own certificate authority (Amazon RDS does),
+  put that file in a `certs` folder in this project, set
+  `DB_CRM_SSLROOTCERT=/app/certs/FILE.pem` and rebuild with `docker compose up -d --build api`.
+  `DB_CRM_SSLMODE=disable` is only for a database on this computer.
+- **A database on this computer, outside Docker:** the host is `host.docker.internal`, not
+  `localhost`.
+- **Network:** the remote server's firewall must let this computer in.
+- **Direct address:** use the database itself, not a connection pooler. The app sets read-only
+  mode and time limits for each session, which a pooler can drop.
+- **Privacy:** the names of tables, columns, databases and logins, index definitions and query
+  text without its values go to the AI model. Use made-up data, or get written permission first.
 
 ## Scorecard
 

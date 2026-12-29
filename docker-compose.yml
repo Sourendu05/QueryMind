@@ -1,3 +1,22 @@
+# Databases the agent may read besides shopdb. These two are lab examples; they show as "not
+# connected" until started with --profile. Add your own in .env (see README).
+x-other-databases: &other-databases
+  OTHER_DATABASES: ${OTHER_DATABASES:-inventory,standby}
+  DB_INVENTORY_HOST: inventory
+  DB_INVENTORY_DATABASE: inventory
+  DB_INVENTORY_USER: querymind_monitor
+  DB_INVENTORY_PASSWORD: ${MONITOR_PASSWORD}
+  DB_INVENTORY_READER_USER: querymind_reader
+  DB_INVENTORY_READER_PASSWORD: ${MONITOR_PASSWORD}
+  DB_INVENTORY_SSLMODE: disable  # stays inside this Docker network
+  DB_STANDBY_HOST: standby
+  DB_STANDBY_DATABASE: shopdb
+  DB_STANDBY_USER: sp08_monitor
+  DB_STANDBY_PASSWORD: ${MONITOR_PASSWORD}
+  DB_STANDBY_READER_USER: sp08_reader
+  DB_STANDBY_READER_PASSWORD: ${MONITOR_PASSWORD}
+  DB_STANDBY_SSLMODE: disable
+
 services:
   db:
     build: ./db
@@ -32,6 +51,23 @@ services:
       retries: 30
     depends_on:
       db: { condition: service_healthy }
+    restart: unless-stopped
+
+  # A second server with other tables. Starts only with: --profile inventory
+  inventory:
+    build: ./db
+    profiles: ["inventory"]
+    entrypoint: ["bash", "/opt/setup/inventory.sh"]
+    environment:
+      POSTGRES_PASSWORD: ${ADMIN_PASSWORD}
+      POSTGRES_DB: inventory
+      MONITOR_PASSWORD: ${MONITOR_PASSWORD}
+    volumes:
+      - inventorydata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 5s
+      retries: 30
     restart: unless-stopped
 
   # Monitoring. Starts only with: --profile monitoring
@@ -72,6 +108,7 @@ services:
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000
     env_file: .env
     environment:
+      <<: *other-databases
       DB_HOST: db
       ADMIN_PASSWORD: ""  # the app never gets these three
       REPLICATION_PASSWORD: ""
@@ -110,3 +147,4 @@ services:
 volumes:
   dbdata:
   standbydata:
+  inventorydata:

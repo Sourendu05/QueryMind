@@ -1,9 +1,10 @@
 """Settings read from environment variables. The admin password is never read."""
 
 import os
+import re
 from typing import Literal
 
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field, SecretStr, ValidationError
 
 
 class Settings(BaseModel):
@@ -42,3 +43,51 @@ def get_settings() -> Settings:
         if os.environ.get(name.upper()):  # an empty line in .env means the default
             values[name] = os.environ[name.upper()]
     return Settings(**values)
+
+
+# --- other databases ---------------------------------------------------------
+# shopdb is the lab. Any other PostgreSQL database is listed in .env and only read:
+#   OTHER_DATABASES=inventory
+#   DB_INVENTORY_HOST=...   and _PORT, _DATABASE, _USER, _PASSWORD, _SSLMODE
+
+NAME = re.compile(r"[a-z][a-z0-9_]{0,30}")
+
+
+class OtherDatabase(BaseModel):
+    name: str
+    host: str = Field(min_length=1)
+    port: int = 5432
+    database: str = Field(min_length=1)
+    user: str = Field(min_length=1)
+    password: SecretStr
+    # verify-full: encrypted, and the server must prove who it is.
+    sslmode: Literal["disable", "require", "verify-ca", "verify-full"] = "verify-full"
+    sslrootcert: str = "/etc/ssl/certs/ca-certificates.crt"
+    # A second login for the SQL box. Without it, this database has no SQL box.
+    reader_user: str = ""
+    reader_password: SecretStr = SecretStr("")
+
+
+def get_other_databases() -> dict[str, OtherDatabase | str]:
+    """Each listed name with its settings, or with text that says what is wrong."""
+    found = {}
+    for name in os.environ.get("OTHER_DATABASES", "").lower().replace(" ", "").split(","):
+        if not name:
+            continue
+        if not NAME.fullmatch(name) or name == "shopdb":
+            found[name] = "this name cannot be used: small letters, digits and _ only"
+            continue
+        prefix = f"DB_{name.upper()}_"
+        values = {field: os.environ[prefix + field.upper()]
+                  for field in OtherDatabase.model_fields
+                  if os.environ.get(prefix + field.upper())}
+        try:
+            other = OtherDatabase(**(values | {"name": name}))
+            # The monitoring login sees other people's queries; the SQL box would show them.
+            same = other.reader_user == other.user
+            found[name] = (f"{prefix}READER_USER must be a different login" if same else other)
+        except ValidationError as error:
+            # Only the names of the settings: the values can be secret.
+            wrong = sorted({prefix + str(item["loc"][0]).upper() for item in error.errors()})
+            found[name] = f"check these settings in .env: {', '.join(wrong)}"
+    return found

@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from app.db import connect
 
 ALLOWED_TABLES = ("orders", "customers")
+TABLE = re.compile(r"[a-z_][a-z0-9_]{0,62}")
 MAX_COLUMNS = 3
 PREFIX = "qm_idx_"  # demo_reset() removes indexes that start with this
 COLUMN = re.compile(r"\s*([a-z_][a-z0-9_]*)(?:\s+(asc|desc))?\s*", re.IGNORECASE)
@@ -32,9 +33,14 @@ class IndexSpec(BaseModel, frozen=True):
         return f"CREATE INDEX {self.name} ON public.{self.table} ({', '.join(self.columns)})"
 
 
-def make_spec(table: str, columns: list[str]) -> IndexSpec:
-    """Check the names and put them in one form. Raises ValueError with the reason."""
-    if table not in ALLOWED_TABLES:
+def make_spec(table: str, columns: list[str], any_table: bool = False) -> IndexSpec:
+    """Check the names and put them in one form. Raises ValueError with the reason.
+
+    any_table is only for databases that are read: there an index is advice, never run.
+    """
+    if any_table and not TABLE.fullmatch(table or ""):
+        raise ValueError("that is not a table name")
+    if not any_table and table not in ALLOWED_TABLES:
         raise ValueError("this table may not be indexed")
     if not 1 <= len(columns) <= MAX_COLUMNS:
         raise ValueError(f"an index needs 1 to {MAX_COLUMNS} columns")
@@ -67,6 +73,8 @@ def database_problem(spec: IndexSpec) -> str | None:
             " WHERE t.relname = %s AND t.relnamespace = 'public'::regnamespace"
             " GROUP BY i.relname", (spec.table,)).fetchall()
 
+    if not known:
+        return "there is no such table in the public schema, or it may not be read"
     missing = [name for name in spec.column_names if name not in known]
     if missing:
         return f"the table has no column {missing[0]}"

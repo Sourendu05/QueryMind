@@ -28,13 +28,17 @@ def test_me_and_database():
     assert facts["top_queries"]["status"] == "ok"
 
 
-def test_database_health_checks_every_login(monkeypatch):
-    body = client.get("/database/health", headers=VIEWER).json()
-    assert body["healthy"] and len(body["logins"]) == 5 and body["connections"]["used"] > 0
+def test_status_of_the_lab_and_its_logins(monkeypatch):
+    lab = client.get("/databases", headers=VIEWER).json()[0]
+    assert lab["name"] == "shopdb" and lab["connected"] and lab["connections_used"] > 0
+    assert lab["query_statistics"] and lab["index_dry_run"] and lab["access"] == "lab"
+    logins = client.get("/databases/logins", headers=VIEWER).json()
+    assert len(logins) == 5 and all(row["connected"] for row in logins)
     monkeypatch.setenv("DB_PORT", "1")  # nothing listens there
-    body = client.get("/database/health", headers=VIEWER).json()
-    assert not body["healthy"] and body["logins"][0]["error"] == "OperationalError"
-    assert body["connections"] is None
+    lab = client.get("/databases", headers=VIEWER).json()[0]
+    assert not lab["connected"] and "OperationalError" in lab["problem"]
+    logins = client.get("/databases/logins", headers=VIEWER).json()
+    assert logins[0]["error"] == "OperationalError"
 
 
 @pytest.mark.parametrize("bad", ["\\u0000", "\\ud800"])  # NUL, and half a character pair
@@ -56,7 +60,7 @@ def test_text_the_database_cannot_store_is_still_handled(bad):
 
 
 def test_too_many_new_cases_are_refused(monkeypatch):
-    monkeypatch.setattr(cases, "start_case", lambda question: {})
+    monkeypatch.setattr(cases, "start_case", lambda question, database: {})
     codes = [client.post("/cases", json={"question": "slow"}, headers=VIEWER).status_code
              for _ in range(11)]
     assert codes == [200] * 10 + [429]

@@ -12,6 +12,8 @@ The sections below describe the project **before** this work.
   [the scorecard](evidence/scorecard-after.txt): right action went from 9 of 30 to 27 of 30.
 - **Differences:** H opens a follow-up case instead of repeating inside one case. I is off
   unless `WATCHER=on`.
+- **Added later, not in this plan:** other databases, read-only. See
+  [ARCHITECTURE.md](ARCHITECTURE.md).
 - **Not built:** G (needs the trainer), K and L (optional).
 - **Still open:** Step 0 (trainer questions, branch and pull request review, deployment),
   demo recording and screenshots.

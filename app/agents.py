@@ -7,6 +7,7 @@ monitoring and query roles). The later steps are plain Python: they collect thei
 proof (lock, replication and optimization roles) and apply the rules (validation).
 
 python -m app.agents "finding a customer's orders is slow"
+python -m app.agents --database inventory "listing a supplier's products is slow"
 python -m app.agents --show CASE_ID
 """
 
@@ -23,6 +24,7 @@ from pydantic import ValidationError
 
 from app import executor, indexes, llm
 from app.audit import audit, record_tool, set_status
+from app.db import LAB, using
 from app.mcp_server import server
 from app.policy import Diagnosis, decide, next_steps
 
@@ -34,6 +36,7 @@ MAX_RESULT_CHARS = 6000  # of one tool result shown to the model
 class State(TypedDict, total=False):
     """One case. LangGraph saves it in the database after every step."""
     case_id: str
+    database: str    # chosen by a person; missing in old cases, which used the lab
     question: str
     status: str
     facts: dict      # everything the tools reported, and the steps taken
@@ -61,17 +64,20 @@ async def _list_through_mcp() -> list[dict]:
             for item in listed.tools]
 
 
-def call_tool(name: str, arguments: dict | None = None, case_id: str | None = None) -> dict:
-    """Call one MCP tool, wait for the answer, and record the call."""
+def call_tool(name: str, arguments: dict | None = None, case_id: str | None = None,
+              database: str = LAB) -> dict:
+    """Call one MCP tool on one database, wait for the answer, and record the call."""
     arguments = arguments or {}
     start = time.perf_counter()
     try:
-        result = asyncio.run(_call_through_mcp(name, arguments))
+        with using(database):
+            result = asyncio.run(_call_through_mcp(name, arguments))
     except Exception:  # no such tool, or arguments of the wrong kind
         result = {"status": "rejected", "reason": "unknown tool or wrong arguments",
                   "data": None}
     duration_ms = round((time.perf_counter() - start) * 1000, 3)
-    record_tool(name, arguments, result["status"], result["reason"], duration_ms, case_id)
+    record_tool(name, arguments, result["status"], result["reason"], duration_ms, case_id,
+                database)
     return result
 
 
@@ -92,9 +98,14 @@ def flatten(node: dict) -> list[dict]:
     return steps
 
 
-def use(facts: dict, name: str, arguments: dict, case_id: str, by: str) -> dict:
+def database_of(case: dict) -> str:
+    return case.get("database") or LAB
+
+
+def use(state: State, name: str, arguments: dict, by: str) -> dict:
     """Call a tool, note the step, and keep what it reported."""
-    result = call_tool(name, arguments, case_id)
+    facts = state["facts"]
+    result = call_tool(name, arguments, state["case_id"], database_of(state))
     facts.setdefault("trace", []).append(
         {"step": len(facts.get("trace", [])) + 1, "by": by, "tool": name,
          "arguments": json.dumps(arguments), "status": result["status"],
@@ -175,7 +186,7 @@ def investigate(state: State) -> State:
 
         for call in reply.tool_calls:
             if calls < MAX_TOOL_CALLS:
-                result = use(facts, call["name"], call["args"], case_id, by="agent")
+                result = use(state, call["name"], call["args"], by="agent")
                 calls += 1
             else:
                 result = {"status": "rejected", "reason": "no tool calls left"}
@@ -190,7 +201,8 @@ def investigate(state: State) -> State:
         # The undo command is built by code: a model once invented an index name.
         answer["rollback"] = "none"
         try:
-            spec = indexes.make_spec(diagnosis.table, diagnosis.columns)
+            spec = indexes.make_spec(diagnosis.table, diagnosis.columns,
+                                     any_table=database_of(state) != LAB)
             answer["rollback"] = f"A human runs: DROP INDEX {spec.name};"
         except ValueError:
             pass
@@ -202,31 +214,30 @@ def investigate(state: State) -> State:
 
 def optimization(state: State) -> State:
     """Check the answer against facts collected by code, not chosen by the model."""
-    case_id = state["case_id"]
     facts = state["facts"]
     facts["blockers"] = []
-    use(facts, "find_blockers", {}, case_id, by="lock check")
-    use(facts, "get_replication_status", {}, case_id, by="replication check")
+    use(state, "find_blockers", {}, by="lock check")
+    use(state, "get_replication_status", {}, by="replication check")
     diagnosis = state["diagnosis"]
     if not diagnosis:
         return {"facts": facts}
 
     # Only what belongs to the query the answer is about.
     facts["query_stats"], facts["plan"], facts["execution_ms"] = [], [], None
-    use(facts, "get_top_queries", {}, case_id, by="query check")
-    use(facts, "get_index_usage", {}, case_id, by="optimization check")
+    use(state, "get_top_queries", {}, by="query check")
+    use(state, "get_index_usage", {}, by="optimization check")
     if diagnosis["diagnosis"] == "resource_pressure":
-        use(facts, "get_connections", {}, case_id, by="resource check")
+        use(state, "get_connections", {}, by="resource check")
 
     handle = diagnosis.get("query_handle")
     facts["query_stats"] = [row for row in facts.get("top_queries", [])
                             if row["handle"] == handle]
     if diagnosis["diagnosis"] == "slow_query" and facts["query_stats"]:
-        use(facts, "explain_query", {"handle": handle}, case_id, by="query check")
+        use(state, "explain_query", {"handle": handle}, by="query check")
         if diagnosis.get("table") and diagnosis.get("columns"):
             index = {"handle": handle, "table": diagnosis["table"],
                      "columns": diagnosis["columns"]}
-            result = use(facts, "try_index", index, case_id, by="optimization check")
+            result = use(state, "try_index", index, by="optimization check")
             if result["status"] == "ok":
                 facts["dry_run"] = result["data"]
             else:
@@ -241,7 +252,8 @@ def validation(state: State) -> State:
     else:
         answer = Diagnosis(**{name: value for name, value in state["diagnosis"].items()
                               if name in Diagnosis.model_fields})
-        facts = state["facts"] | {"question": state["question"]}
+        facts = state["facts"] | {"question": state["question"],
+                                  "read_only": database_of(state) != LAB}
         decision = decide(answer, facts).model_dump()
 
     if decision["status"] == "awaiting_approval":
@@ -250,7 +262,8 @@ def validation(state: State) -> State:
 
     changes = {"decision": decision, "status": decision["status"]}
     if decision["proposal"]:
-        changes["sql_hash"] = executor.sql_hash(executor.spec_of(decision["proposal"]))
+        changes["sql_hash"] = executor.sql_hash(executor.spec_of(decision["proposal"]),
+                                                database_of(state))
     return changes
 
 
@@ -270,7 +283,7 @@ def approval(state: State) -> State:
 
 def execute(state: State) -> State:
     result = executor.execute(state["case_id"], state["decision"]["proposal"],
-                              state["sql_hash"])
+                              state["sql_hash"], database_of(state))
     status = "verifying" if result["executed"] else "escalated"
     set_status(state["case_id"], status, {"reason": result.get("reason")})
     return {"status": status, "execution": result}

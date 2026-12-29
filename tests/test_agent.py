@@ -143,7 +143,8 @@ def test_a_check_that_works_the_second_time_is_not_missing(monkeypatch):
     monkeypatch.setattr(agents, "call_tool",
                         lambda *args: {"status": next(answers), "reason": "Boom", "data": []})
     facts = {}
-    agents.use(facts, "search_runbooks", {}, "test", by="agent")
+    state = {"case_id": "test", "facts": facts}
+    agents.use(state, "search_runbooks", {}, by="agent")
     assert facts["missing"] == ["search_runbooks: Boom"]
-    agents.use(facts, "search_runbooks", {}, "test", by="agent")
+    agents.use(state, "search_runbooks", {}, by="agent")
     assert facts["missing"] == []

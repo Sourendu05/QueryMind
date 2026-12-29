@@ -30,6 +30,7 @@ def create_tables() -> None:
              ADD COLUMN IF NOT EXISTS source text,
              ADD COLUMN IF NOT EXISTS signal text,
              ADD COLUMN IF NOT EXISTS parent_id text,
+             ADD COLUMN IF NOT EXISTS database text NOT NULL DEFAULT 'shopdb',
              ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now()""",
         # case_id is the primary key: one answer per case, so it is used only once.
         """CREATE TABLE IF NOT EXISTS approvals (
@@ -42,6 +43,9 @@ def create_tables() -> None:
              created_at timestamptz NOT NULL DEFAULT now(),
              expires_at timestamptz NOT NULL,
              used_at timestamptz)""",
+        # An approval is for one database only.
+        """ALTER TABLE approvals
+             ADD COLUMN IF NOT EXISTS database text NOT NULL DEFAULT 'shopdb'""",
         # How long each tool took, and whether it failed.
         """CREATE TABLE IF NOT EXISTS tool_metrics (
              id bigserial PRIMARY KEY,

@@ -27,7 +27,8 @@ def set_status(case_id: str, status: str, detail: dict | None = None) -> None:
 
 
 def record_tool(tool: str, arguments: dict, status: str, reason: str | None,
-                duration_ms: float, case_id: str | None = None) -> None:
+                duration_ms: float, case_id: str | None = None,
+                database: str = "shopdb") -> None:
     """Save how long a tool took and whether it worked."""
     # A rejected call is the tool doing its job; only a crash counts as an error.
     ok = status != "error"
@@ -42,7 +43,7 @@ def record_tool(tool: str, arguments: dict, status: str, reason: str | None,
         else:
             safe_arguments[name] = remove_literals(str(value))
 
-    detail = {"args": safe_arguments, "status": status, "error": error,
+    detail = {"database": database, "args": safe_arguments, "status": status, "error": error,
               "duration_ms": duration_ms}
     with connect("agent") as conn:  # both lines are saved, or neither
         conn.execute(

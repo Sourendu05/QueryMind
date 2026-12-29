@@ -7,6 +7,7 @@ os.environ["AGENT_DATABASE"] = "agentdb_test"
 os.environ["LLM_PROVIDER"] = "fake"
 os.environ["VIEWER_API_KEY"] = "test-viewer"
 os.environ["APPROVER_API_KEY"] = "test-approver"
+os.environ["OTHER_DATABASES"] = ""  # a test that needs another database adds it
 
 import pytest
 

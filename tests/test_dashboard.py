@@ -59,7 +59,7 @@ def test_viewer_cannot_approve_and_approver_sees_the_exact_sql():
 
 def test_every_page_opens_and_the_sql_box_reads_but_never_drops():
     page = sign_in("test-approver")
-    for name in ["Investigate", "Proposal", "Results", "Demo controls", "Audit and metrics"]:
+    for name in ["Investigate", "Databases", "Proposal", "Results", "Demo controls", "Audit and metrics"]:
         page = open_page(page, name)
         assert not page.exception and not page.error, name
     page = click(page, "Load top queries and index usage")
@@ -79,5 +79,7 @@ def test_the_demo_and_connection_buttons_answer():
         assert expected in page.success[0].value, label
     page = click(open_page(page, "Demo controls"), "Run it")
     assert "Done:" in page.success[0].value
-    page = click(open_page(page, "Audit and metrics"), "Check database connection")
-    assert "Every login" in page.success[0].value
+    page = open_page(page, "Databases")
+    assert "Connected in" in page.success[0].value
+    page = click(page, "Check the logins")
+    assert not page.exception and not page.error
