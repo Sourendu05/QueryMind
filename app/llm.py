@@ -10,8 +10,9 @@ import re
 import time
 
 from langchain_core.messages import AIMessage, ToolMessage
-from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
-from langchain_google_genai.chat_models import GoogleAPIError, GoogleRateLimitError
+from langchain_google_genai import GoogleGenerativeAIEmbeddings
+from langchain_openai import ChatOpenAI
+from openai import APIConnectionError, InternalServerError, RateLimitError
 
 from app.config import get_settings
 from app.policy import Diagnosis
@@ -21,9 +22,10 @@ TIMEOUT_SECONDS = 30
 MAX_RETRIES = 2
 WAIT_SECONDS = 20  # before the first retry of a model call
 
-# USD per 1M tokens (input, output including thinking), paid tier, checked 2026-12-27 on
-# https://ai.google.dev/gemini-api/docs/pricing. For other models the cost is unknown.
-PRICES = {"gemini-3.5-flash-lite": (0.30, 2.50)}
+# USD per 1M tokens (input, output including thinking): Anthropic's list price for prompts up
+# to 100k tokens, checked 2026-12-29. Your provider may charge differently. Others: unknown.
+# https://platform.claude.com/docs/en/models/haiku-5-5/overview
+PRICES = {"cc/claude-haiku-5-5": (0.10, 0.50)}
 
 SYSTEM_PROMPT = """You investigate problems reported about a PostgreSQL database.
 Choose the tools yourself, read their results, and decide what to look at next. You have at
@@ -59,21 +61,25 @@ def next_step(messages: list, tools: list[dict], finish_only: bool,
     settings = get_settings()
     if settings.llm_provider == "fake":
         return _fake_step(messages, finish_only)
-    model = ChatGoogleGenerativeAI(
-        model=settings.gemini_model,
-        google_api_key=settings.google_api_key,
-        temperature=0,
+    # Without an address the client would send the data to OpenAI.
+    if not settings.llm_base_url or not settings.llm_api_key.get_secret_value():
+        raise ValueError("set LLM_BASE_URL and LLM_API_KEY in .env")
+    model = ChatOpenAI(  # any provider with an OpenAI-style API; no temperature: Claude rejects it
+        model=settings.llm_model,
+        base_url=settings.llm_base_url,
+        api_key=settings.llm_api_key,
         timeout=TIMEOUT_SECONDS,
-        max_retries=1,  # one attempt: the loop below does the waiting
+        max_retries=0,  # no hidden retries: the loop below does the waiting
     )
     offered = [Diagnosis] if finish_only else [*tools, Diagnosis]
-    # "any": the model must answer with a tool call, never with free text.
-    chooser = model.bind_tools(offered, tool_choice="any")
+    # "any": the model must answer with a tool call, never with free text. For the last turn
+    # the tool is named, because some providers then offer "any" other tool it has heard of.
+    chooser = model.bind_tools(offered, tool_choice="Diagnosis" if finish_only else "any")
     for attempt in range(MAX_RETRIES + 1):
         try:
             return chooser.invoke(messages)
-        except (GoogleRateLimitError, GoogleAPIError):  # too many calls, or busy
-            # The free tier counts calls per minute, so the waits add up to one minute.
+        except (RateLimitError, APIConnectionError, InternalServerError):  # busy or unreachable
+            # Limits are often counted per minute, so the waits add up to one minute.
             wait = WAIT_SECONDS * (attempt + 1)
             if attempt == MAX_RETRIES or time.monotonic() + wait > deadline:
                 raise
@@ -84,7 +90,7 @@ def usage_of(reply: AIMessage) -> dict:
     """Tokens used and their estimated price. An unknown price stays None."""
     if get_settings().llm_provider == "fake":
         return {"model": "fake", "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
-    model = get_settings().gemini_model
+    model = get_settings().llm_model
     tokens = reply.usage_metadata or {}
     used = {"model": model, "input_tokens": tokens.get("input_tokens"),
             "output_tokens": tokens.get("output_tokens"), "cost_usd": None}

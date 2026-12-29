@@ -6,7 +6,7 @@ Web page: `http://localhost:8501`. API page: `http://localhost:8000/docs`.
 
 1. `docker compose up -d --build`
 2. Sign in with the **approver** key, open **Demo controls**, press **Reset**.
-3. The free Gemini tier allows 15 model calls a minute. Wait about 30 seconds between cases.
+3. Model providers limit calls per minute. If a case is slow or times out, wait a minute.
 4. The real model words its answers differently each time. Judge the diagnosis, the status
    and whether a change was offered.
 

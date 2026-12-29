@@ -18,7 +18,7 @@ RUNBOOKS = Path(__file__).parent.parent / "runbooks"
 MAX_CHUNK_CHARS = 1500  # a long runbook is stored in pieces of about this size
 TOP_K = 3
 # A runbook that scores lower than this does not count as evidence.
-MIN_SCORE = {"gemini": 0.55, "fake": 0.1}
+MIN_SCORE = {"custom": 0.55, "fake": 0.1}
 
 
 class Evidence(BaseModel):

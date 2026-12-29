@@ -16,7 +16,8 @@ flowchart TD
         executor --> verify[measure again]
         verify -->|not better| followup[one follow-up case]
     end
-    agent <-->|question and cleaned results| gemini[[Gemini API]]
+    agent <-->|question and cleaned results| model[[Chat model provider]]
+    agent <-->|search text and runbooks| gemini[[Gemini embeddings]]
     agent -->|MCP, read-only| tools[tools: queries, plans, dry run, locks, connections, replication, runbooks]
     checks --> tools
     tools -->|sp08_monitor| shopdb[(shopdb)]
@@ -39,7 +40,7 @@ flowchart TD
 | Boundary | What crosses it | Protection |
 | --- | --- | --- |
 | Browser to API | Questions, approvals | An API key for each role; only the approver can approve |
-| App to Gemini (leaves the machine) | The question, tool results, runbook text | Emails, numbers and quoted words are removed from the question; values and comments are removed from query text |
+| App to the model provider and to Gemini (leaves the machine) | The question, tool results, runbook text | Emails, numbers and quoted words are removed from the question; values and comments are removed from query text |
 | Model to app | Tool calls and one typed answer | The model is untrusted: it can only call read-only tools and name a table and columns. Code checks the names and writes the SQL |
 | Database text to model | Query text, comments, lock sessions | Treated as data; values and comments removed; nothing in it can approve or run a change |
 | App to database | SQL | Five logins with few rights. The admin password never reaches the app |
@@ -66,7 +67,11 @@ passes only if the rows are the same and the median is at least 20% lower.
 
 - Data: made up by `db/03_seed.sql` with a fixed seed: 50,000 customers, 1,000,000 orders.
 - Runbooks: six short procedures in `runbooks/`, written for this lab.
-- Chat model: `gemini-3.5-flash-lite`. Embeddings: `gemini-embedding-2`, 768 numbers.
+- Chat model: `cc/claude-haiku-5-5` through an OpenAI-style provider set in `.env`. If its address
+  starts with `http://`, the key, question and tool results travel unencrypted, and whoever runs
+  the provider can read them. The scores in `docs/evidence` were measured with the earlier chat
+  model, `gemini-3.5-flash-lite`.
+- Embeddings: `gemini-embedding-2`, 768 numbers.
   Both are set in `.env`.
 - Tests use an offline stand-in (`LLM_PROVIDER=fake`), so they cost nothing.
 

@@ -8,7 +8,9 @@ How it works and what it may not do: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md
 
 ## First-time setup
 
-You need Docker (Rancher Desktop or Docker Engine) and a Gemini API key.
+You need Docker (Rancher Desktop or Docker Engine) and two API keys: one for your chat model
+provider (any with an OpenAI-style API: set `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY`) and a
+Gemini key (`GOOGLE_API_KEY`), used only to search the runbooks.
 
 1. Copy `.env.example` to `.env` and fill in every password and key.
 2. Create the database. **`setup.sh` erases all data in it.**

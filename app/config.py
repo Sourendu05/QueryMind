@@ -21,9 +21,13 @@ class Settings(BaseModel):
     approver_api_key: SecretStr = SecretStr("")
 
     # AI model. "fake" works offline and is used by the tests.
-    llm_provider: Literal["gemini", "fake"] = "gemini"
+    # "custom" is any provider with an OpenAI-style API.
+    llm_provider: Literal["custom", "fake"] = "custom"
+    llm_base_url: str = ""
+    llm_model: str = "cc/claude-haiku-5-5"
+    llm_api_key: SecretStr = SecretStr("")
+    # Runbook search: Gemini embeddings (the chat provider has none).
     google_api_key: SecretStr = SecretStr("")
-    gemini_model: str = "gemini-3.5-flash-lite"
     embedding_model: str = "gemini-embedding-2"
     embedding_dim: int = Field(768, gt=0, le=2000)
 

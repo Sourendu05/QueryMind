@@ -128,7 +128,7 @@ def ask(problem: dict) -> dict:
     }
 
 
-# The free Gemini tier allows 15 model calls a minute, and a case needs several.
+# Providers limit model calls per minute, and a case needs several.
 PAUSE_SECONDS = 20
 
 
