@@ -18,6 +18,7 @@ SYMPTOM = "Finding a customer's orders is slow"
 STATUS_SECONDS = 120  # how long a status is remembered; an absent server is slow to check
 STATUS_LABELS = {
     "awaiting_approval": "Waiting for your approval",
+    "verifying": "Fixed. Now measuring how the application's query really runs",
     "completed": "Completed",
     "escalated": "Escalated: a person needs to look",
 }
@@ -26,6 +27,7 @@ DIAGNOSIS_LABELS = {
     "lock_wait": "Waiting on a lock",
     "resource_pressure": "The server is under pressure",
     "stale_statistics": "Dead rows or old statistics",
+    "broken_index": "A broken index",
     "not_a_database_problem": "Not a database problem",
 }
 
@@ -95,11 +97,12 @@ def choose_database() -> None:
     rows = load_databases()
     working = [row["name"] for row in rows if row["connected"]]
     before = st.session_state.get("database", LAB)
+    modes = {row["name"]: row["mode"] for row in rows}
 
     def label(name: str) -> str:
         if name not in working:
             return f"{name} (not connected)"
-        return name if name == LAB else f"{name} (read-only)"
+        return f"{name} ({modes.get(name, 'watch')})"
 
     # A database that was chosen stays chosen when its connection breaks. Falling back to
     # another one would send the next question to the wrong database.
@@ -112,6 +115,14 @@ def choose_database() -> None:
     down = [row["name"] for row in rows if not row["connected"]]
     if down:
         st.sidebar.caption(f"Not connected: {', '.join(down)}. See the Databases page.")
+    if "auto" in modes.values():
+        st.sidebar.warning("Auto is on. The agent fixes problems without asking.")
+        if st.session_state.role == "approver" and st.sidebar.button("Stop Auto now"):
+            done = api("POST", "/automation/stop")
+            if done:
+                st.session_state.pop("databases", None)
+                st.session_state.message = f"Auto stopped on: {', '.join(done['stopped'])}."
+                st.rerun()
     if chosen != LAB:
         st.sidebar.caption("Table names and cleaned query text of this database are sent to "
                            "the AI model. Use only data you are allowed to share.")
@@ -143,6 +154,7 @@ def earlier_cases() -> None:
     for row in rows:
         status = STATUS_LABELS.get(row["status"], row["status"])
         by = "" if row["source"] == "person" else f" (opened by {row['source']})"
+        by += ", fixed by Auto" if row["automatic"] else ""
         labels[row["case_id"]] = f"{status}: {row['question'][:70]}{by}"
     chosen = st.selectbox("Recent cases", list(labels), format_func=labels.get)
     if st.button("Open case"):
@@ -289,9 +301,59 @@ def show_database(row: dict) -> None:
             "Finds slow queries": yes_no(row["query_statistics"]),
             "Tests index ideas": yes_no(row["index_dry_run"]),
             "SQL box": yes_no(row["sql_box"]),
-            "May be changed after approval": yes_no(row["access"] == "lab")}])
+            "Can be changed": yes_no(row["can_change"])}])
         for warning in row["warnings"]:
             st.text(f"Note: {warning}")
+        show_mode(row)
+
+
+MODES = {"watch": "Watch: find problems and advise",
+         "ask": "Ask: prepare a fix and wait for my approval",
+         "auto": "Auto: fix without asking, within limits"}
+FIXES = {"create_index": "Create a missing index", "analyze": "Refresh old statistics",
+         "vacuum": "Clean up dead rows", "reindex": "Rebuild a broken index"}
+
+
+def show_mode(row: dict) -> None:
+    """What the agent may do here, and for an approver the way to change it."""
+    name = row["name"]
+    st.write(f"**What the agent may do:** {MODES[row['mode']]}")
+    if row["mode"] == "auto":
+        st.text(f"Allowed: {', '.join(FIXES[kind] for kind in row['actions'])}. At most "
+                f"{row['daily_limit']} a day ({row['used_today']} used in the last 24 hours), "
+                f"until {row['expires_at'][:16].replace('T', ' ')} UTC.")
+    if row["note"]:
+        st.text(f"Note: {row['note']}")
+    if name == LAB:
+        st.caption("The lab always asks, and only creates indexes.")
+        return
+    if not row["can_change"]:
+        st.caption("There is no login for making changes, so the agent can only watch. The "
+                   "README shows how to add one.")
+        return
+    if st.session_state.role != "approver":
+        return
+    with st.expander("Change this"):
+        change_mode(name, row["mode"])
+
+
+def change_mode(name: str, now: str) -> None:
+    mode = st.radio("Mode", list(MODES), index=list(MODES).index(now),
+                    format_func=MODES.get, key=f"mode-{name}")
+    body = {"mode": mode}
+    if mode == "auto":
+        st.write("You approve these fixes in advance. Every one is still checked, measured "
+                 "and written to the audit log. The agent never deletes anything.")
+        body["actions"] = st.multiselect("Fixes it may run", list(FIXES), list(FIXES),
+                                         format_func=FIXES.get, key=f"fixes-{name}")
+        body["daily_limit"] = st.number_input("At most this many a day", 1, 10, 3,
+                                              key=f"limit-{name}")
+        body["days"] = st.number_input("For how many days", 1, 30, 7, key=f"days-{name}")
+    if st.button("Save", key=f"save-{name}") and api("PUT", f"/databases/{name}/mode",
+                                                     json=body):
+        st.session_state.pop("databases", None)
+        st.session_state.message = f"{name} is now in {mode} mode."
+        st.rerun()
 
 
 # --- Proposal ----------------------------------------------------------------
@@ -306,7 +368,7 @@ def proposal() -> None:
     if not offer:
         st.info("This case proposes no change.")
         return
-    show_offer(offer, case["diagnosis"])
+    show_offer(offer, case["diagnosis"], case["undo"])
 
     if case["status"] != "awaiting_approval":
         return
@@ -316,16 +378,24 @@ def proposal() -> None:
     approve_or_reject(case["case_id"])
 
 
-def show_offer(offer: dict, diagnosis: dict) -> None:
+def show_offer(offer: dict, diagnosis: dict, undo: str) -> None:
     """What would run, and what it costs."""
     st.write("**Exact SQL that would run**")
     st.code(offer["sql"], language="sql", wrap_lines=True)
-    st.write("**Dry run** (the index does not exist yet)")
-    st.text(f"Planner cost {offer['cost_before']:.0f} now, {offer['cost_after']:.0f} with "
-            f"the index. Proof after approval: test query {offer['test_query']}.")
+    if offer.get("why"):
+        st.text(f"Why: {offer['why']}")
+    if offer["action"] == "create_index":
+        st.write("**Dry run** (the index does not exist yet)")
+        st.text(f"Planner cost {offer['cost_before']:.0f} now, {offer['cost_after']:.0f} "
+                "with the index.")
+        proof = (f"test query {offer['test_query']}" if offer.get("test_query") else
+                 "the next real runs of the application's own query, for up to 24 hours")
+    else:
+        proof = "the database's own numbers, right after the fix"
+    st.write(f"**Proof after approval:** {proof}.")
     st.write("**Risk:**", diagnosis["risk"].capitalize())
     st.write("**How to undo it**")
-    st.code(diagnosis["rollback"], language=None)
+    st.code(undo, language=None)
     st.write("**Trade-offs**")
     for line in diagnosis["trade_offs"]:
         st.text(f"- {line}")
@@ -364,8 +434,15 @@ def results() -> None:
     run = case.get("execution") or {}
     before = run.get("before")
     after = run.get("after")
+    if case["status"] == "verifying" and before:
+        st.info("The index is built. The proof comes from the application's own query: at "
+                "least 5 new runs are needed. Look again later.")
+        return
     if not before or not after:
         st.info("There is no before and after measurement for this case.")
+        return
+    if "median_ms" not in before:
+        show_numbers(run)
         return
 
     left, middle, right = st.columns(3)
@@ -376,6 +453,22 @@ def results() -> None:
     st.bar_chart({"Run": ["1. Before", "2. After"],
                   "Median time (ms)": [before["median_ms"], after["median_ms"]]},
                  x="Run", y="Median time (ms)")
+
+
+def show_numbers(run: dict) -> None:
+    """The proof on a database outside the lab."""
+    before, after = run["before"], run["after"]
+    if "mean_ms" in before:
+        left, middle, right = st.columns(3)
+        left.metric("Average before (all runs so far)", f"{before['mean_ms']} ms")
+        middle.metric("Average after", f"{after['mean_ms']} ms")
+        right.metric("Faster by", f"{run['improvement_percent']}%")
+        st.caption(f"Measured on {after['calls']} real runs since the index was ready. "
+                   "\"Before\" is the average since the database's statistics began. Results are "
+                   "not compared here: the query belongs to the application, so it is not run "
+                   "by this app.")
+        return
+    st.dataframe([{"When": "Before", **before}, {"When": "After", **after}])
 
 
 def report_button(case_id: str) -> None:
@@ -391,7 +484,7 @@ def report_button(case_id: str) -> None:
 def demo_controls() -> None:
     st.header("Demo controls")
     if st.session_state.database != LAB:
-        st.info(f"The demo buttons only work on {LAB}. Other databases are only read.")
+        st.info(f"The demo buttons only work on {LAB}. Other databases have none.")
     elif st.session_state.role == "approver":
         demo_buttons()
     else:

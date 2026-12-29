@@ -43,6 +43,7 @@ Rules:
 - lock_wait: only if find_blockers lists blocked sessions. Name both PIDs.
 - resource_pressure: only if the facts show it, such as connections near the limit.
 - stale_statistics: a table has many dead rows or many changes since it was analyzed.
+- broken_index: get_index_usage lists an index with valid = false.
 - not_a_database_problem: the complaint is not about the database (for example logins or
   passwords) and nothing in the database explains it.
 - unknown: the evidence does not explain the complaint, or a tool was unavailable. You
@@ -139,12 +140,18 @@ def _fake_step(messages: list, finish_only: bool) -> AIMessage:
         if need("search_runbooks"):
             return _call("search_runbooks", {"question": "too many connections"})
         return _finish("resource_pressure", results)
-    if "after a very large update" in question:
+    if "after a very large update" in question or "old statistics" in question:
         if need("get_index_usage"):
             return _call("get_index_usage", {})
         if need("search_runbooks"):
             return _call("search_runbooks", {"question": "dead rows and statistics"})
         return _finish("stale_statistics", results)
+    if "broken index" in question:
+        if need("get_index_usage"):
+            return _call("get_index_usage", {})
+        if need("search_runbooks"):
+            return _call("search_runbooks", {"question": "broken invalid index"})
+        return _finish("broken_index", results)
     if "log in" in question:
         return _finish("not_a_database_problem", results)
 

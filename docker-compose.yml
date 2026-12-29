@@ -1,4 +1,4 @@
-# Databases the agent may read besides shopdb. These two are lab examples; they show as "not
+# Databases the agent may look at besides shopdb. These two are lab examples; they show as "not
 # connected" until started with --profile. Add your own in .env (see README).
 x-other-databases: &other-databases
   OTHER_DATABASES: ${OTHER_DATABASES:-inventory,standby}
@@ -8,6 +8,8 @@ x-other-databases: &other-databases
   DB_INVENTORY_PASSWORD: ${MONITOR_PASSWORD}
   DB_INVENTORY_READER_USER: querymind_reader
   DB_INVENTORY_READER_PASSWORD: ${MONITOR_PASSWORD}
+  DB_INVENTORY_CHANGE_USER: querymind_change
+  DB_INVENTORY_CHANGE_PASSWORD: ${CHANGE_PASSWORD}
   DB_INVENTORY_SSLMODE: disable  # stays inside this Docker network
   DB_STANDBY_HOST: standby
   DB_STANDBY_DATABASE: shopdb
@@ -62,6 +64,7 @@ services:
       POSTGRES_PASSWORD: ${ADMIN_PASSWORD}
       POSTGRES_DB: inventory
       MONITOR_PASSWORD: ${MONITOR_PASSWORD}
+      CHANGE_PASSWORD: ${CHANGE_PASSWORD}
     volumes:
       - inventorydata:/var/lib/postgresql/data
     healthcheck:

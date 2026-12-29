@@ -29,6 +29,55 @@
     "title": "HTTPValidationError",
     "type": "object"
    },
+   "Mode": {
+    "description": "What the agent may do on one database. The last three are for auto only.",
+    "properties": {
+     "actions": {
+      "default": [],
+      "items": {
+       "type": "string"
+      },
+      "title": "Actions",
+      "type": "array"
+     },
+     "daily_limit": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Daily Limit"
+     },
+     "days": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Days"
+     },
+     "mode": {
+      "enum": [
+       "watch",
+       "ask",
+       "auto"
+      ],
+      "title": "Mode",
+      "type": "string"
+     }
+    },
+    "required": [
+     "mode"
+    ],
+    "title": "Mode",
+    "type": "object"
+   },
    "NewCase": {
     "properties": {
      "database": {
@@ -191,6 +240,32 @@
      }
     ],
     "summary": "Read Audit"
+   }
+  },
+  "/automation/stop": {
+   "post": {
+    "description": "End every Auto permission at once.",
+    "operationId": "stop_automation_automation_stop_post",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Stop Automation Automation Stop Post",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "security": [
+     {
+      "APIKeyHeader": []
+     }
+    ],
+    "summary": "Stop Automation"
    }
   },
   "/cases": {
@@ -627,6 +702,63 @@
      }
     ],
     "summary": "List Logins"
+   }
+  },
+  "/databases/{name}/mode": {
+   "put": {
+    "description": "Watch, ask or auto. Auto is a permission given in advance, with limits.",
+    "operationId": "set_mode_databases__name__mode_put",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "name",
+      "required": true,
+      "schema": {
+       "title": "Name",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Mode"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Set Mode Databases  Name  Mode Put",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "APIKeyHeader": []
+     }
+    ],
+    "summary": "Set Mode"
    }
   },
   "/demo/lock": {

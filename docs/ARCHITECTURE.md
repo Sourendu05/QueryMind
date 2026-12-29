@@ -49,16 +49,47 @@ flowchart TD
 
 ## More than one database
 
-- `shopdb` is the lab. Any other database is listed in `.env` and is only read.
+- `shopdb` is the lab. Any other database is listed in `.env`, and starts in Watch mode.
 - A person chooses the database. It is saved with the case, and code sets it around each tool
   call (`using` in `app/db.py`). It is not a tool argument, so the model cannot choose it.
-- For another database `connect` gives only the read-only logins and sets read-only mode and
-  a 5 second limit itself. The change login exists for the lab alone.
+- For another database `connect` sets read-only mode and a 5 second limit itself. A login for
+  changes exists only if its owner made one, and only the executor uses it.
 - Stored queries there are only planned, never run, even if their text equals a test query.
 - An approval and its SQL fingerprint include the database.
 - The app's own records always stay in `agentdb`.
 
-## What can change the database
+## Watch, Ask and Auto
+
+`app/modes.py` keeps what the agent may do on each database. Only the approver sets it, and
+the model never sees it. An Auto permission is an approval given in advance: it names the
+database, the kinds of fixes, a limit per day and an end date (at most 30 days).
+
+```mermaid
+flowchart LR
+    look[watcher looks every minute] --> case[agent investigates] --> rules[code checks the rules]
+    rules --> mode{mode}
+    mode -->|Watch| advice[advice only]
+    mode -->|Ask| person[a person approves] --> claim
+    mode -->|Auto| permission[the permission answers] --> claim
+    claim[one last check: valid, unused, not expired, under the limit] --> fix[run one fix] --> proof[measure]
+    proof -->|did not help| off[Auto is switched off] --> person2[a person decides]
+```
+
+- Both answers use the same `approvals` table and the same last check in `claim`, so Stop, the
+  end date and the daily limit still count at the last moment.
+- A viewer's question never starts an automatic fix.
+- Before a fix: no session is blocked, connections are free, no transaction is open for more
+  than a minute, the table is at most 2 GB. One problem at a time.
+- Four statements exist (`app/actions.py`): `CREATE INDEX CONCURRENTLY`, `ANALYZE`,
+  `VACUUM (ANALYZE)` and `REINDEX INDEX CONCURRENTLY`. None of them changes a row.
+
+**Proof outside the lab.** Maintenance is checked at once with the database's own numbers. An
+index waits, saved, for at least 5 new runs of the application's own query, counted from the
+moment the index is ready. It passes when a query uses the index and the average time is at
+least 20% lower than the average since the statistics began. After 24 hours without enough
+runs, the case says that nothing was proved.
+
+## What can change the lab
 
 One thing: `CREATE INDEX` on `orders` or `customers`, 1 to 3 columns, in `app/executor.py`.
 It needs all of these:
@@ -79,7 +110,7 @@ passes only if the rows are the same and the median is at least 20% lower.
 ## Data and models
 
 - Data: made up by `db/03_seed.sql` with a fixed seed: 50,000 customers, 1,000,000 orders.
-- Runbooks: six short procedures in `runbooks/`, written for this lab.
+- Runbooks: seven short procedures in `runbooks/`, written for this lab.
 - Chat model: `cc/claude-haiku-5-5` through an OpenAI-style provider set in `.env`. If its address
   starts with `http://`, the key, question and tool results travel unencrypted, and whoever runs
   the provider can read them. The scores in `docs/evidence` were measured with the earlier chat
@@ -97,13 +128,15 @@ passes only if the rows are the same and the median is at least 20% lower.
 
 ## Known limitations
 
-- Only B-tree indexes, on two tables. No query rewrites.
-- Other databases: PostgreSQL only, advice only, index ideas only for tables in the `public`
-  schema with small-letter names. The 30 largest tables are looked at.
-- The watcher and the demo buttons work on `shopdb` only.
-- `ANALYZE` and `VACUUM` are only advised, never run.
-- A query the app did not approve can be planned and tried, but an index for it is advice
-  only, because nothing can measure it.
+- Only B-tree indexes; in the lab on two tables. No query rewrites.
+- Other databases: PostgreSQL only, tables in the `public` schema with small-letter names. The
+  30 largest tables are looked at.
+- An index login has the owner's rights. The database blocks `DROP` for it, but could not
+  stop a `DELETE`; the protection is that the app has no such statement.
+- "Faster" outside the lab compares averages of real traffic, so other load can influence it.
+- The demo buttons work on `shopdb` only. In the lab `ANALYZE` and `VACUUM` are only advised.
+- In the lab, a query the app did not approve can be planned and tried, but an index for it
+  is advice only, because nothing can measure it.
 - A stored query with a value such as `interval '1 day'` cannot be planned from its text.
 - A query is matched to a test query with its values removed. A report on `paid` orders is
   measured with the test query's value, `new`.
@@ -113,5 +146,5 @@ passes only if the rows are the same and the median is at least 20% lower.
   answer "not a database problem", and the app says to look at the application or server.
 - The model can be wrong. The scorecard shows how often, on a small set of planted problems.
 - One shared approver key, so the audit shows "approver", not a person.
-- The watcher runs in the single API process and only looks at lock waits and slow queries.
+- The watcher runs in the single API process. It opens cases but sends no notification.
 - On AWS, CloudFront reaches the server over plain HTTP. Keep the data made up.

@@ -61,16 +61,39 @@ The same actions are available as an API at `http://localhost:8000/docs`.
 
 **Watcher (optional):** set `WATCHER=on` in `.env`, then run `docker compose up -d api`
 (a plain restart does not reread `.env`). Every minute it
-looks for a lock wait or a slow query and opens a case by itself, at most 4 an hour. It is
-off by default because every case is a paid model call.
+looks at every database for trouble and opens a case by itself, at most 6 an hour for each
+database. It is off by default because every case is a paid model call.
+A database in **Auto** mode (below) is always watched, also with `WATCHER=off`.
 Reset and Approve run the slow query many times themselves, so the watcher may open a case
 for it right after them.
 
 ## Other databases
 
-The agent can also look at other PostgreSQL databases, on this computer or far away. It only
-**reads** them: it diagnoses and advises, and never offers an Approve button. PostgreSQL 14
-or newer; 16 or newer to show plans and test index ideas.
+The agent also works on other PostgreSQL databases, on this computer or far away. PostgreSQL
+14 or newer; 16 or newer to show plans and test index ideas. An approver chooses on the
+**Databases** page what it may do on each one:
+
+| Mode | What happens |
+| --- | --- |
+| **Watch** (the start) | It finds problems and advises. It changes nothing |
+| **Ask** | It prepares the fix and waits for Approve, at most 10 minutes per proposal |
+| **Auto** | It fixes problems without asking, under a permission given in advance |
+
+An Auto permission lists the kinds of fixes, a limit per day and an end date. **Stop Auto
+now** in the menu on the left ends all of them. A fix that does not help switches Auto off
+on that database. `shopdb` always asks, and only gets indexes.
+
+| Problem | Fix |
+| --- | --- |
+| Missing index | `CREATE INDEX CONCURRENTLY` |
+| Old statistics | `ANALYZE` |
+| Many dead rows | `VACUUM (ANALYZE)` |
+| Broken index | `REINDEX INDEX CONCURRENTLY` |
+| Lock wait, too many connections, slow server | None: it explains, a person acts |
+
+It never deletes anything and never ends a session. There is no notification yet: look at the
+list of cases. Get your trainer's agreement before showing Auto; the handbook asks for
+approved changes in a lab.
 
 **Try the example.** A second server with warehouse data (`inventory`):
 
@@ -81,10 +104,24 @@ docker compose --profile inventory up -d --build
 Choose `inventory` in the menu and ask why listing one supplier's products is slow. To stop
 it: `docker compose --profile inventory stop inventory`. The standby (below) also appears.
 
+**See it work by itself.** Set `inventory` to Auto, then plant problems and let the
+"application" run. New cases appear within about two minutes:
+
+```powershell
+docker compose exec inventory bash /opt/setup/plant.sh broken
+docker compose exec inventory bash /opt/setup/plant.sh stale
+docker compose exec inventory bash /opt/setup/plant.sh dead
+docker compose exec inventory bash /opt/setup/plant.sh slow
+docker compose exec inventory bash /opt/setup/plant.sh traffic 300
+```
+
+`plant.sh clean` puts the normal settings back.
+
 **Add your own.**
 
 1. An administrator of that database runs [db/other_database.sql](db/other_database.sql) in
-   it once. It creates a read-only login and changes no data. The command is in the file.
+   it. It creates a read-only login and changes no data. The command is in the file. Run it
+   again after new tables were added.
 2. Add it to `.env`. The name is your choice (small letters, digits, `_`); here it is `crm`:
 
    ```text
@@ -97,8 +134,15 @@ it: `docker compose --profile inventory stop inventory`. The standby (below) als
    ```
 
    For the SQL box, also set `DB_CRM_READER_USER` and `DB_CRM_READER_PASSWORD`.
+   For Ask and Auto, also set `DB_CRM_CHANGE_USER=querymind_change` and
+   `DB_CRM_CHANGE_PASSWORD`.
 3. Run `docker compose up -d api`, then open the **Databases** page.
 
+- **Rights for fixes:** the script creates the login for changes only with
+  `-v change_pw='...'`. On PostgreSQL 17 it may then clean up and refresh, but cannot read,
+  change or delete a row. Creating indexes needs `-v allow_indexes=yes`, which gives it the
+  rights of the tables' **owner**. An owner can also change and delete rows: the protection is
+  that the app only runs its four fixed statements. Before version 17 every fix needs this.
 - **Encryption:** by default the connection must be encrypted and the server must prove its
   identity (`verify-full`). If the server uses its own certificate authority (Amazon RDS does),
   put that file in a `certs` folder in this project, set
@@ -254,8 +298,10 @@ ends a running lock demo.
 - The role that creates the index must own the tables, so the database alone does not stop
   it from emptying them. The protection is that the code runs one fixed statement.
 - At most 10 new cases per minute.
-- The only change is a B-tree index on `orders` or `customers`. `ANALYZE` and `VACUUM` are
-  advised, never run.
+- On `shopdb` the only change is a B-tree index on `orders` or `customers`.
+- Elsewhere: four kinds of fixes, tables up to 2 GB, only in the `public` schema.
+- Outside `shopdb` an index is proved by the run times of the application's own query. Its
+  results are not compared, because the app does not run that query.
 - The model can be wrong; see the scorecard for how often.
 - The token and cost figures count the agent's model calls, not runbook search.
 - The SQL box shows at most 100 rows and about 1 MB. One gigantic value can still make the

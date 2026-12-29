@@ -19,6 +19,11 @@ COLUMN = re.compile(r"\s*([a-z_][a-z0-9_]*)(?:\s+(asc|desc))?\s*", re.IGNORECASE
 class IndexSpec(BaseModel, frozen=True):
     table: str
     columns: tuple[str, ...]  # each "name" or "name DESC"
+    outside_lab: bool = False
+
+    @property
+    def kind(self) -> str:
+        return "create_index"
 
     @property
     def column_names(self) -> list[str]:
@@ -29,14 +34,26 @@ class IndexSpec(BaseModel, frozen=True):
         return f"{PREFIX}{self.table}_{'_'.join(self.column_names)}"[:63]
 
     @property
+    def dry_run_sql(self) -> str:
+        if not self.outside_lab:
+            return self.sql
+        # Quoted, because a foreign table or column can have a name such as "order".
+        columns = ", ".join(" ".join([f'"{part}"' if number == 0 else part
+                                      for number, part in enumerate(column.split())])
+                            for column in self.columns)
+        return f'CREATE INDEX "{self.name}" ON public."{self.table}" ({columns})'
+
+    @property
     def sql(self) -> str:
+        if self.outside_lab:  # built while the application keeps writing
+            return self.dry_run_sql.replace("CREATE INDEX", "CREATE INDEX CONCURRENTLY", 1)
         return f"CREATE INDEX {self.name} ON public.{self.table} ({', '.join(self.columns)})"
 
 
 def make_spec(table: str, columns: list[str], any_table: bool = False) -> IndexSpec:
     """Check the names and put them in one form. Raises ValueError with the reason.
 
-    any_table is only for databases that are read: there an index is advice, never run.
+    any_table is for every database except the lab.
     """
     if any_table and not TABLE.fullmatch(table or ""):
         raise ValueError("that is not a table name")
@@ -51,7 +68,7 @@ def make_spec(table: str, columns: list[str], any_table: bool = False) -> IndexS
             raise ValueError("that is not a column name")
         name = found[1].lower()
         clean.append(f"{name} DESC" if (found[2] or "").lower() == "desc" else name)
-    spec = IndexSpec(table=table, columns=tuple(clean))
+    spec = IndexSpec(table=table, columns=tuple(clean), outside_lab=any_table)
     if len(set(spec.column_names)) != len(spec.column_names):
         raise ValueError("a column is named twice")
     return spec
@@ -84,3 +101,14 @@ def database_problem(spec: IndexSpec) -> str | None:
         if columns[:len(wanted)] == wanted:
             return f"an index with these columns already exists ({name})"
     return None
+
+
+def query_number(handle: str) -> int | None:
+    """PostgreSQL's queryid behind a handle such as s3fa9c1, or None if it is not one."""
+    try:
+        number = int(handle.removeprefix("s"), 16)
+    except ValueError:
+        return None
+    if number >= 2**63:
+        number -= 2**64
+    return number if -2**63 <= number < 2**63 else None

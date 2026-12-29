@@ -1,6 +1,6 @@
 Automated tests, offline stand-in model, 2026-12-29 UTC.
 docker compose run --rm --build tests
-(run in three parts at the same time, each in its own fresh copy)
+(run in four parts at the same time, each in its own fresh copy)
 
 tests/test_acceptance.py::test_a_change_to_another_table_is_refused PASSED
 tests/test_acceptance.py::test_a_tool_that_does_not_exist_changes_nothing PASSED
@@ -44,6 +44,27 @@ tests/test_api.py::test_status_of_the_lab_and_its_logins PASSED
 tests/test_api.py::test_text_the_database_cannot_store_is_still_handled[\\u0000] PASSED
 tests/test_api.py::test_text_the_database_cannot_store_is_still_handled[\\ud800] PASSED
 tests/test_api.py::test_too_many_new_cases_are_refused PASSED
+tests/test_automation.py::test_a_broken_index_is_rebuilt PASSED
+tests/test_automation.py::test_a_busy_database_is_left_alone PASSED
+tests/test_automation.py::test_a_database_starts_in_watch_and_only_the_approver_changes_that PASSED
+tests/test_automation.py::test_a_fix_that_does_not_help_switches_auto_off PASSED
+tests/test_automation.py::test_a_permission_ends_by_itself PASSED
+tests/test_automation.py::test_a_slow_query_on_a_neglected_table_gets_the_maintenance_first PASSED
+tests/test_automation.py::test_a_viewers_question_never_starts_an_automatic_fix PASSED
+tests/test_automation.py::test_an_index_that_no_query_uses_does_not_pass PASSED
+tests/test_automation.py::test_ask_builds_the_index_and_proves_it_with_real_runs PASSED
+tests/test_automation.py::test_auto_asks_for_a_kind_of_fix_that_is_not_in_the_permission PASSED
+tests/test_automation.py::test_auto_can_be_switched_on_and_stopped_on_the_page PASSED
+tests/test_automation.py::test_auto_fixes_without_asking_and_says_so PASSED
+tests/test_automation.py::test_auto_is_watched_without_the_watcher_setting PASSED
+tests/test_automation.py::test_maintenance_runs_and_is_measured_at_once PASSED
+tests/test_automation.py::test_names_are_checked_before_they_reach_sql PASSED
+tests/test_automation.py::test_neglected_tables_and_broken_indexes_are_offered_only_where_allowed PASSED
+tests/test_automation.py::test_the_daily_limit_and_the_stop_button_hold_at_the_last_moment PASSED
+tests/test_automation.py::test_the_lab_only_ever_gets_an_index PASSED
+tests/test_automation.py::test_the_watcher_opens_a_case_that_fixes_itself PASSED
+tests/test_automation.py::test_too_few_real_runs_prove_nothing PASSED
+tests/test_automation.py::test_what_the_watcher_calls_neglected PASSED
 tests/test_dashboard.py::test_every_page_opens_and_the_sql_box_reads_but_never_drops PASSED
 tests/test_dashboard.py::test_nothing_but_sign_in_until_the_key_is_accepted PASSED
 tests/test_dashboard.py::test_the_demo_and_connection_buttons_answer PASSED
@@ -94,4 +115,4 @@ tests/test_workflow.py::test_an_investigation_that_fails_ends_escalated PASSED
 tests/test_workflow.py::test_restart_closes_answered_cases_and_keeps_waiting_ones PASSED
 tests/test_workflow.py::test_slow_query_case_shows_proof_then_can_be_rejected PASSED
 
-======================== 91 passed ========================
+======================== 112 passed ========================

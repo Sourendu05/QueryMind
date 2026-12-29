@@ -16,15 +16,16 @@ import json
 import time
 from typing import TypedDict
 
+import psycopg
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 from mcp import Client
 from pydantic import ValidationError
 
-from app import executor, indexes, llm
+from app import actions, executor, indexes, llm, modes
 from app.audit import audit, record_tool, set_status
-from app.db import LAB, using
+from app.db import LAB, NotConfigured, using
 from app.mcp_server import server
 from app.policy import Diagnosis, decide, next_steps
 
@@ -245,6 +246,23 @@ def optimization(state: State) -> State:
     return {"facts": facts}
 
 
+def _only_if_possible(decision: dict, database: str) -> dict:
+    """Outside the lab, do not offer a fix that the change login could not run."""
+    if database == LAB or not decision["proposal"]:
+        return decision
+    try:
+        with using(database):
+            action = actions.action_of(decision["proposal"], database)
+            problem = actions.database_problem(action)
+    except (psycopg.Error, NotConfigured, ValueError) as error:
+        return decision | {"status": "escalated", "proposal": None,
+                           "reasons": [f"the fix could not be checked: {type(error).__name__}"]}
+    if not problem:
+        return decision
+    return decision | {"status": "escalated", "proposal": None, "reasons": [problem],
+                       "next_steps": [f"A person can test and run: {action.sql};"]}
+
+
 def validation(state: State) -> State:
     if state["diagnosis"] is None:
         decision = {"status": "escalated", "reasons": state["facts"].get("missing", []),
@@ -252,9 +270,10 @@ def validation(state: State) -> State:
     else:
         answer = Diagnosis(**{name: value for name, value in state["diagnosis"].items()
                               if name in Diagnosis.model_fields})
-        facts = state["facts"] | {"question": state["question"],
-                                  "read_only": database_of(state) != LAB}
-        decision = decide(answer, facts).model_dump()
+        database = database_of(state)
+        facts = state["facts"] | {"question": state["question"], "lab": database == LAB,
+                                  "allowed": modes.allowed(database)}
+        decision = _only_if_possible(decide(answer, facts).model_dump(), database)
 
     if decision["status"] == "awaiting_approval":
         set_status(state["case_id"], "proposed", decision)
@@ -262,8 +281,8 @@ def validation(state: State) -> State:
 
     changes = {"decision": decision, "status": decision["status"]}
     if decision["proposal"]:
-        changes["sql_hash"] = executor.sql_hash(executor.spec_of(decision["proposal"]),
-                                                database_of(state))
+        action = actions.action_of(decision["proposal"], database_of(state))
+        changes["sql_hash"] = executor.sql_hash(action, database_of(state))
     return changes
 
 
@@ -290,7 +309,15 @@ def execute(state: State) -> State:
 
 
 def verify(state: State) -> State:
-    result = executor.verify(state["decision"]["proposal"]["test_query"], state["execution"])
+    proposal, database = state["decision"]["proposal"], database_of(state)
+    if database == LAB:
+        result = executor.verify(proposal["test_query"], state["execution"])
+    elif proposal["action"] == "create_index":
+        # Stops here, saved, until the application has run its query a few more times.
+        # app/watcher.py looks regularly and continues with the measured result.
+        result = interrupt({"waiting_for": "real runs of the query"})
+    else:
+        result = executor.verify_maintenance(proposal, state["execution"], database)
     status = "completed" if result["passed"] else "escalated"
     set_status(state["case_id"], status, result)
     return {"status": status, "execution": result}

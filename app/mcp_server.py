@@ -124,13 +124,8 @@ def _sql_to_plan(handle: str) -> tuple[str, str | None]:
     $1, $2 in place of values, and can only be planned, never run.
     """
     unknown = "unknown query handle: call get_top_queries first"
-    try:
-        number = int(handle.removeprefix("s"), 16)
-    except ValueError:
-        raise Unplannable(unknown)
-    if number >= 2**63:
-        number -= 2**64
-    if not -2**63 <= number < 2**63:
+    number = indexes.query_number(handle)
+    if number is None:
         raise Unplannable(unknown)
     rows = run_select("SELECT query " + APPLICATION_QUERIES + " AND queryid = %s LIMIT 1",
                       (number,))
@@ -220,7 +215,7 @@ def try_index(handle: str, table: str, columns: list[str]) -> ToolResult:
                 return ToolResult(status="unavailable", reason=NO_GENERIC_PLAN)
             before = _plan(conn, sql, options)["Plan"]
             name = conn.execute("SELECT indexname FROM hypopg_create_index(%s)",
-                                (spec.sql,)).fetchone()[0]
+                                (spec.dry_run_sql,)).fetchone()[0]
             after = _plan(conn, sql, options)["Plan"]
             conn.execute("SELECT hypopg_reset()")
     except Unplannable as problem:
@@ -273,7 +268,7 @@ def get_index_usage() -> ToolResult:
     largest = ("(SELECT relid FROM pg_stat_user_tables"
                " ORDER BY pg_table_size(relid) DESC LIMIT 30)")
     tables = run_select(
-        "SELECT relname AS table, n_live_tup AS live_rows, seq_scan, seq_tup_read, idx_scan,"
+        "SELECT schemaname AS schema, relname AS table, n_live_tup AS live_rows, seq_scan, seq_tup_read, idx_scan,"
         " n_dead_tup AS dead_rows, n_mod_since_analyze AS changed_since_analyze,"
         " (SELECT reltuples::bigint FROM pg_class c WHERE c.oid = relid) AS estimated_rows,"
         " greatest(last_analyze, last_autoanalyze)::text AS last_analyzed,"
@@ -281,7 +276,7 @@ def get_index_usage() -> ToolResult:
         "   WHERE a.attrelid = relid AND attnum > 0 AND NOT attisdropped) AS columns"
         f" FROM pg_stat_user_tables WHERE relid IN {largest} ORDER BY relname")
     index_rows = run_select(
-        "SELECT relname AS table, indexrelname AS index, idx_scan AS scans,"
+        "SELECT schemaname AS schema, relname AS table, indexrelname AS index, idx_scan AS scans,"
         " pg_relation_size(indexrelid) AS bytes, pg_get_indexdef(indexrelid) AS definition,"
         " (SELECT indisvalid FROM pg_index i WHERE i.indexrelid = s.indexrelid) AS valid"
         f" FROM pg_stat_user_indexes s WHERE relid IN {largest}"

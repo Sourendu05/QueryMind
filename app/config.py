@@ -66,6 +66,9 @@ class OtherDatabase(BaseModel):
     # A second login for the SQL box. Without it, this database has no SQL box.
     reader_user: str = ""
     reader_password: SecretStr = SecretStr("")
+    # A third login that may make changes. Without it, this database is only read.
+    change_user: str = ""
+    change_password: SecretStr = SecretStr("")
 
 
 def get_other_databases() -> dict[str, OtherDatabase | str]:
@@ -84,8 +87,11 @@ def get_other_databases() -> dict[str, OtherDatabase | str]:
         try:
             other = OtherDatabase(**(values | {"name": name}))
             # The monitoring login sees other people's queries; the SQL box would show them.
-            same = other.reader_user == other.user
-            found[name] = (f"{prefix}READER_USER must be a different login" if same else other)
+            found[name] = other
+            if other.reader_user == other.user:
+                found[name] = f"{prefix}READER_USER must be a different login"
+            elif other.change_user and other.change_user in (other.user, other.reader_user):
+                found[name] = f"{prefix}CHANGE_USER must be a different login"
         except ValidationError as error:
             # Only the names of the settings: the values can be secret.
             wrong = sorted({prefix + str(item["loc"][0]).upper() for item in error.errors()})

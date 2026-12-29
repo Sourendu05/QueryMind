@@ -43,13 +43,17 @@ def build(case: dict) -> str:
     proposal = view["proposal"]
     if proposal:
         section("Proposed change", [
-            proposal["sql"],
-            f"Planner cost in the dry run: {proposal['cost_before']:.0f} -> "
-            f"{proposal['cost_after']:.0f}", f"Undo: {diagnosis.get('rollback')}"])
+            proposal["sql"], *([f"Why: {proposal['why']}"] if proposal.get("why") else []),
+            *([f"Planner cost in the dry run: {proposal['cost_before']:.0f} -> "
+               f"{proposal['cost_after']:.0f}"] if proposal.get("cost_before") else []),
+            f"Undo: {cases.undo(view)}"])
     section("Why nothing more was done", decision.get("reasons", []))
     section("What a person can try", decision.get("next_steps", []))
     before, after = execution.get("before"), execution.get("after")
-    if before and after:
+    if before and after and "median_ms" not in before:
+        section("Measured result", [f"Before: {before}", f"After: {after}",
+                                    f"Faster by: {execution.get('improvement_percent', '-')}%"])
+    elif before and after:
         section("Measured result", [
             f"Median before: {before['median_ms']} ms", f"Median after: {after['median_ms']} ms",
             f"Faster by: {execution['improvement_percent']}%",
@@ -61,7 +65,7 @@ def build(case: dict) -> str:
     history = events(view["case_id"])
     section("Approvals and changes (UTC)", [
         f"{e['at']:%Y-%m-%d %H:%M:%S} {e['actor']} {e['event']}" for e in history
-        if e["event"].startswith(("status:", "approval:", "executed", "execution_"))])
+        if e["event"].startswith(("status:", "approval:", "execut"))])
     usage = view["usage"] or {}
     section("Model use", [f"Model: {usage.get('model')}",
                           f"Input tokens: {usage.get('input_tokens')}",

@@ -9,7 +9,7 @@ import secrets
 import threading
 import time
 from contextlib import asynccontextmanager
-from typing import Annotated
+from typing import Annotated, Literal
 
 import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Query, Security
@@ -17,7 +17,7 @@ from fastapi.security import APIKeyHeader
 from psycopg.rows import dict_row
 from pydantic import BaseModel, BeforeValidator, Field
 
-from app import (agents, cases, console, databases, demo, executor, indexes, report,
+from app import (agents, cases, console, databases, demo, executor, indexes, modes, report,
                  watcher)
 from app.audit import audit
 from app.config import get_settings
@@ -120,6 +120,14 @@ class ChangeRequest(BaseModel):
     sql: Text = Field(min_length=1, max_length=5000)
 
 
+class Mode(BaseModel):
+    """What the agent may do on one database. The last three are for auto only."""
+    mode: Literal["watch", "ask", "auto"]
+    actions: list[str] = []
+    daily_limit: int | None = None
+    days: int | None = None
+
+
 class TypedSql(ChangeRequest):
     database: Text = LAB
 
@@ -181,11 +189,12 @@ def _known_case(case_id: str) -> dict:
     return case
 
 
-@app.post("/cases", dependencies=[Depends(any_user)])
-def create_case(body: NewCase) -> dict:
+@app.post("/cases")
+def create_case(body: NewCase, role: str = Depends(any_user)) -> dict:
     database = _reachable_database(body.database)
     count_new_case()
-    return _view(cases.start_case(body.question, database=database))
+    return _view(cases.start_case(body.question, database=database,
+                                  may_act=role == "approver"))
 
 
 @app.get("/cases", dependencies=[Depends(any_user)])
@@ -325,7 +334,29 @@ def list_databases() -> list[dict]:
 
     Writes nothing, so it still answers when a database is down.
     """
-    return databases.check_all()
+    rows = databases.check_all()
+    for row in rows:
+        try:
+            row |= modes.get(row["name"])
+        except psycopg.Error:  # the app's own records cannot be read, so nothing may change
+            row |= {"mode": "watch", "note": "the mode could not be read"}
+    return rows
+
+
+@app.put("/databases/{name}/mode", dependencies=[Depends(approver_only)])
+def set_mode(name: str, body: Mode) -> dict:
+    """Watch, ask or auto. Auto is a permission given in advance, with limits."""
+    _known_database(name)
+    try:
+        return modes.set_mode(name, body.mode, body.actions, body.daily_limit, body.days)
+    except ValueError as problem:
+        raise HTTPException(409, str(problem))
+
+
+@app.post("/automation/stop", dependencies=[Depends(approver_only)])
+def stop_automation() -> dict:
+    """End every Auto permission at once."""
+    return {"stopped": modes.stop_all()}
 
 
 @app.get("/databases/logins", dependencies=[Depends(any_user)])

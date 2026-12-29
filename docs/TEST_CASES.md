@@ -139,11 +139,23 @@ Start the example first: `docker compose --profile inventory up -d --build`.
 | ID | Do | Expect | Result |
 | --- | --- | --- | --- |
 | D1 | Open **Databases** | `shopdb` and `inventory` connected, with version and connections | Pass |
-| D2 | Choose `inventory`, investigate "Listing one supplier's products is slow" | "Slow query", an index on `products` as advice, "this app only reads this database" | Pass |
+| D2 | Choose `inventory`, investigate "Listing one supplier's products is slow" | In Watch mode: "Slow query", an index on `products` as advice, "this app only reads this database" | Pass |
 | D3 | Open **Proposal** for that case | "This case proposes no change", no Approve button | Automated |
 | D4 | Demo controls with `inventory` chosen | No Lock or Reset; the SQL box is there | Pass |
 | D5 | SQL box on `inventory`: `DROP TABLE products` | Refused | Automated |
 | D6 | `docker compose --profile inventory stop inventory`, then **Check again** | "Not connected"; the menu keeps `inventory` and does not switch to another database | Automated |
+
+### Fixes: Ask and Auto
+
+| ID | Do | Expect | Result |
+| --- | --- | --- | --- |
+| F1 | Databases, `inventory`, **Change this**, Auto, Save | "Auto is on" and **Stop Auto now** in the menu | Automated |
+| F2 | `docker compose exec inventory bash /opt/setup/plant.sh broken`, wait 2 minutes | A case "opened by watcher, fixed by Auto", Completed, `REINDEX` | Pass |
+| F3 | the same with `stale` | Completed, `ANALYZE` on `suppliers` | Pass |
+| F4 | the same with `dead` | Completed, `VACUUM` on `products`, 0 dead rows after | Pass |
+| F5 | `slow`, then `traffic 300`, wait 5 minutes | An index on `products`; first "Now measuring", then Completed with real run times | Pass |
+| F6 | **Stop Auto now** | `inventory` is in Watch mode again | Automated |
+| F7 | Sign in as viewer | No way to change a mode, no Stop button | Automated |
 
 ## 11. Automated tests
 
@@ -154,7 +166,7 @@ docker compose --profile standby stop standby
 docker compose run --rm --build tests
 ```
 
-Expect every test to pass (91 when this was written). They use an offline model, so they
+Expect every test to pass (112 when this was written). They use an offline model, so they
 also cover what is hard to do by hand: injected comments, altered SQL, a reused approval,
 the rate limit and a failed fix.
 

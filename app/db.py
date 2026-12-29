@@ -1,7 +1,7 @@
 """Database connections, with few rights and never as the admin.
 
-shopdb (the lab) has five logins. Any other database is only read. Code that should look
-at another database runs inside:  with using("inventory"): ...
+shopdb (the lab) has five logins. Another database has one for reading and, if its
+owner wants fixes, one for changes. Code that should look at another database runs inside:  with using("inventory"): ...
 """
 
 import time
@@ -12,9 +12,14 @@ import psycopg
 
 from app.config import get_other_databases, get_settings
 
-LAB = "shopdb"  # the only database this app may change
+LAB = "shopdb"
 LOGINS = ("monitor", "change", "app", "agent", "reader")
 MAX_RETRIES = 2
+
+READ_LIMITS = ("SET default_transaction_read_only = on; SET statement_timeout = '5s';"
+               " SET lock_timeout = '2s'")
+# The fixes do not stop the application while they wait, so they may wait a little.
+CHANGE_LIMITS = "SET statement_timeout = '120s'; SET lock_timeout = '30s'"
 
 # Which database "monitor" and "reader" connect to. Each running case has its own value.
 _current: ContextVar[str] = ContextVar("current_database", default=LAB)
@@ -56,8 +61,8 @@ def _lab_login(role: str) -> dict:
 
 
 def _other_login(name: str, role: str) -> dict:
-    if role not in ("monitor", "reader"):
-        raise NotConfigured("this app only reads other databases")
+    if role not in ("monitor", "reader", "change"):
+        raise NotConfigured("this login exists only for the lab")
     other = get_other_databases().get(name)
     if other is None:
         raise NotConfigured("unknown database")
@@ -68,6 +73,10 @@ def _other_login(name: str, role: str) -> dict:
         user, password = other.reader_user, other.reader_password
         if not user:
             raise NotConfigured("this database has no login for the SQL box")
+    if role == "change":
+        user, password = other.change_user, other.change_password
+        if not user:
+            raise NotConfigured("this database has no login for making changes")
     login = {"host": other.host, "port": other.port, "dbname": other.database, "user": user,
              "password": password.get_secret_value(), "sslmode": other.sslmode}
     if other.sslmode.startswith("verify"):
@@ -79,7 +88,7 @@ def connect(role: str, autocommit: bool = False, retries: int = MAX_RETRIES,
             timeout: int = 5) -> psycopg.Connection:
     """Open a new connection. Use it in a `with` block.
 
-    monitor: read-only checks      change: only app/executor.py
+    monitor: read-only checks      change: only app/executor.py and app/actions.py
     app:     lock demo and reset   agent:  the app's own storage
     reader:  the SQL box
     """
@@ -98,8 +107,7 @@ def connect(role: str, autocommit: bool = False, retries: int = MAX_RETRIES,
     if name != LAB:
         # The lab's logins have these limits built in. Here the app sets them itself.
         try:
-            conn.execute("SET default_transaction_read_only = on; SET statement_timeout = '5s';"
-                         " SET lock_timeout = '2s'")
+            conn.execute(CHANGE_LIMITS if role == "change" else READ_LIMITS)
             conn.commit()
         except psycopg.Error:
             conn.close()

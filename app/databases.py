@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 import psycopg
 from psycopg.rows import dict_row
 
+from app import modes
 from app.config import get_other_databases
 from app.db import LAB, LOGINS, NotConfigured, connect, using
 
@@ -67,7 +68,7 @@ def _warnings(row: dict) -> list[str]:
 def check(name: str) -> dict:
     """Connect once and describe the database. Never raises."""
     other = None if name == LAB else get_other_databases().get(name)
-    row = {"name": name, "access": "lab" if name == LAB else "read-only",
+    row = {"name": name, "can_change": modes.can_change(name),
            "connected": False, "ms": None, "problem": None, "warnings": [],
            "sql_box": name == LAB or bool(getattr(other, "reader_user", ""))}
     start = time.perf_counter()
@@ -99,7 +100,7 @@ def check_all() -> list[dict]:
     wait(checks, timeout=GIVE_UP_SECONDS)
     pool.shutdown(wait=False)
     return [done.result() if done.done() else
-            {"name": name, "access": "lab" if name == LAB else "read-only", "connected": False,
+            {"name": name, "can_change": modes.can_change(name), "connected": False,
              "ms": None, "problem": "no answer in time", "warnings": [], "sql_box": False}
             for name, done in zip(listed, checks)]
 

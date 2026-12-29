@@ -46,6 +46,18 @@ def create_tables() -> None:
         # An approval is for one database only.
         """ALTER TABLE approvals
              ADD COLUMN IF NOT EXISTS database text NOT NULL DEFAULT 'shopdb'""",
+        # Set when a permission given in advance answered instead of a person.
+        "ALTER TABLE approvals ADD COLUMN IF NOT EXISTS permission_id text",
+        # What the agent may do on each database (app/modes.py). No row: only watch.
+        """CREATE TABLE IF NOT EXISTS modes (
+             database text PRIMARY KEY,
+             mode text NOT NULL,
+             actions text[] NOT NULL DEFAULT '{}',
+             daily_limit int,
+             expires_at timestamptz,
+             permission_id text,
+             note text,
+             changed_at timestamptz NOT NULL DEFAULT now())""",
         # How long each tool took, and whether it failed.
         """CREATE TABLE IF NOT EXISTS tool_metrics (
              id bigserial PRIMARY KEY,

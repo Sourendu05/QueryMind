@@ -31,7 +31,7 @@ screen query queries data performance seems feels all can cannot
 class Diagnosis(BaseModel):
     """Call this when you have enough evidence. It ends the investigation."""
     diagnosis: Literal["slow_query", "lock_wait", "resource_pressure", "stale_statistics",
-                       "not_a_database_problem", "unknown"]
+                       "broken_index", "not_a_database_problem", "unknown"]
     answer: str = Field(description="One or two plain sentences that answer the question.")
     evidence: list[str] = Field(description="Facts from the tool results behind the answer.")
     runbook_ids: list[str] = Field(default_factory=list,
@@ -48,11 +48,17 @@ class Diagnosis(BaseModel):
 
 class Proposal(BaseModel):
     """What a human is asked to approve. The SQL is built from this, never typed."""
+    action: Literal["create_index", "analyze", "vacuum", "reindex"] = "create_index"
     table: str
-    columns: list[str]
-    test_query: str  # the approved query that measures the effect
-    cost_before: float
-    cost_after: float
+    columns: list[str] = []        # create_index only
+    index: str | None = None       # reindex only
+    why: str = ""
+    # What measures the effect of an index: an approved test query in the lab, and the
+    # application's own query (its handle) on any other database.
+    test_query: str | None = None
+    handle: str | None = None
+    cost_before: float | None = None
+    cost_after: float | None = None
 
 
 class Decision(BaseModel):
@@ -68,11 +74,16 @@ def seq_scans(plan_steps: list[dict]) -> list[dict]:
 
 
 def decide(answer: Diagnosis, facts: dict) -> Decision:
+    """facts["lab"] is False on every other database, and facts["allowed"] then lists the
+    fixes that may be offered there (app/modes.py).
+    """
     problems = _check_evidence(answer, facts)
     if facts.get("blockers") and answer.diagnosis != "lock_wait":
         problems.append("sessions are blocked, which contradicts the diagnosis")
 
-    proposes_index = bool(answer.table or answer.columns)
+    # A table alone can also just say which table the answer is about.
+    proposes_index = bool(answer.columns)
+    found_first = list(problems)
     advice = []
     proposal = None
     status = "completed"
@@ -90,6 +101,11 @@ def decide(answer: Diagnosis, facts: dict) -> Decision:
             if problem:
                 problems.append(problem)
             status = "awaiting_approval"
+        # Dead rows and old statistics make a query slow too, and make a dry run unreliable.
+        fix = _maintenance(facts, _tables_of(answer, facts))
+        if fix and facts.get("query_stats"):
+            proposal, status = fix, "awaiting_approval"
+            problems = found_first
     elif answer.diagnosis == "resource_pressure":
         usage = facts.get("connections") or {}
         limit = usage.get("max_connections")
@@ -98,6 +114,18 @@ def decide(answer: Diagnosis, facts: dict) -> Decision:
     elif answer.diagnosis == "stale_statistics":
         if not _table_advice(facts.get("tables", [])):
             problems.append("no table has many dead or changed rows")
+        proposal = _maintenance(facts, _named(facts.get("tables", []), facts))
+        status = "awaiting_approval" if proposal else "completed"
+    elif answer.diagnosis == "broken_index":
+        broken = _named([index for index in facts.get("indexes", [])
+                         if not index.get("valid", True)], facts)
+        if not broken:
+            problems.append("no index is broken")
+        elif not facts.get("lab", True) and "reindex" in facts.get("allowed", []):
+            proposal = Proposal(action="reindex", table=broken[0]["table"],
+                                index=broken[0]["index"], why="the index is broken, so no "
+                                "query can use it, but every write still updates it")
+            status = "awaiting_approval"
     elif answer.diagnosis == "not_a_database_problem":
         problems.append("the database does not explain this; look at the application or "
                         "the server (disk, CPU, memory)")
@@ -164,7 +192,7 @@ def _check_index(answer: Diagnosis, facts: dict) -> tuple[Proposal | None, str, 
                 [])
     try:
         spec = indexes.make_spec(answer.table, answer.columns,
-                                 any_table=bool(facts.get("read_only")))
+                                 any_table=not facts.get("lab", True))
     except ValueError as problem:
         return None, str(problem), []
     # Fix a neglected table first: its statistics make the dry run unreliable.
@@ -180,15 +208,66 @@ def _check_index(answer: Diagnosis, facts: dict) -> tuple[Proposal | None, str, 
         return None, "the dry run does not make the query clearly cheaper", []
 
     advice = [f"A person can test and run: {spec.sql};"]
-    if facts.get("read_only"):
-        return (None, "this app only reads this database, so it offers nothing to approve",
-                advice)
+    if not facts.get("lab", True):
+        if "create_index" not in facts.get("allowed", []):
+            return (None, "this app only reads this database, so it offers nothing to approve",
+                    advice)
+        return Proposal(table=spec.table, columns=list(spec.columns),
+                        handle=answer.query_handle, why="the dry run makes the query clearly "
+                        "cheaper", cost_before=dry_run["cost_before"],
+                        cost_after=dry_run["cost_after"]), "", []
     query = QUERIES.get(facts["query_stats"][0]["query_id"])
     if query is None or query.table != spec.table:
         return None, "no approved test query can measure this index", advice
     proposal = Proposal(table=spec.table, columns=list(spec.columns), test_query=query.id,
                         cost_before=dry_run["cost_before"], cost_after=dry_run["cost_after"])
     return proposal, "", []
+
+
+def in_public(rows: list[dict]) -> list[dict]:
+    """The fixes only work in the public schema; another schema can have the same names."""
+    return [row for row in rows if row.get("schema", "public") == "public"]
+
+
+def _named(rows: list[dict], facts: dict) -> list[dict]:
+    """The rows about a table that the question names, or all rows if it names none."""
+    rows = in_public(rows)
+    words = set(re.findall(r"[a-z0-9_]+", facts.get("question", "").lower()))
+    return [row for row in rows if row["table"] in words] or rows
+
+
+def _tables_of(answer: Diagnosis, facts: dict) -> list[dict]:
+    """The tables that the slow query reads."""
+    read = {step.get("relation") for step in facts.get("plan") or []} | {answer.table}
+    return [table for table in in_public(facts.get("tables", [])) if table["table"] in read]
+
+
+def _maintenance(facts: dict, tables: list[dict]) -> Proposal | None:
+    """VACUUM or ANALYZE for the table that needs it most. Never in the lab."""
+    if facts.get("lab", True):
+        return None
+    needs = []
+    for table in tables:
+        need = maintenance_need(table)
+        if need and need[1] in facts.get("allowed", []):
+            needs.append((*need, table["table"]))
+    if not needs:
+        return None
+    _, kind, why, name = max(needs)
+    return Proposal(action=kind, table=name, why=f"{name} has {why}")
+
+
+def maintenance_need(table: dict) -> tuple[float, str, str] | None:
+    """How badly a table needs care (a share of its rows), which kind, and why."""
+    rows = table.get("estimated_rows") or 0
+    dead = table.get("dead_rows") or 0
+    changed = table.get("changed_since_analyze") or 0
+    if rows > 0 and dead > rows * 0.2:
+        return dead / rows, "vacuum", f"{dead} dead rows"
+    if rows > 0 and changed > rows * 0.2:
+        return (changed / rows, "analyze",
+                f"{changed} rows changed since its statistics were refreshed")
+    return None
 
 
 def refuse_typed_sql(sql: str) -> str | None:
@@ -224,15 +303,11 @@ def next_steps(facts: dict) -> list[str]:
 def _table_advice(tables: list[dict]) -> list[str]:
     steps = []
     for table in tables:
-        name = table["table"]
-        rows = table.get("estimated_rows") or 0
-        dead = table.get("dead_rows") or 0
-        changed = table.get("changed_since_analyze") or 0
-        if rows > 0 and dead > rows * 0.2:
-            steps.append(f"{name} has {dead} dead rows. A person can run: VACUUM ANALYZE {name};")
-        elif rows > 0 and changed > rows * 0.2:
-            steps.append(f"{name} has {changed} rows changed since its statistics were "
-                         f"refreshed. A person can run: ANALYZE {name};")
+        need = maintenance_need(table)
+        if need:
+            name = table["table"]
+            command = "VACUUM ANALYZE" if need[1] == "vacuum" else "ANALYZE"
+            steps.append(f"{name} has {need[2]}. A person can run: {command} {name};")
     return steps
 
 

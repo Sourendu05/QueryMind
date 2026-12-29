@@ -31,7 +31,7 @@ def test_me_and_database():
 def test_status_of_the_lab_and_its_logins(monkeypatch):
     lab = client.get("/databases", headers=VIEWER).json()[0]
     assert lab["name"] == "shopdb" and lab["connected"] and lab["connections_used"] > 0
-    assert lab["query_statistics"] and lab["index_dry_run"] and lab["access"] == "lab"
+    assert lab["query_statistics"] and lab["index_dry_run"] and lab["mode"] == "ask"
     logins = client.get("/databases/logins", headers=VIEWER).json()
     assert len(logins) == 5 and all(row["connected"] for row in logins)
     monkeypatch.setenv("DB_PORT", "1")  # nothing listens there
@@ -60,7 +60,7 @@ def test_text_the_database_cannot_store_is_still_handled(bad):
 
 
 def test_too_many_new_cases_are_refused(monkeypatch):
-    monkeypatch.setattr(cases, "start_case", lambda question, database: {})
+    monkeypatch.setattr(cases, "start_case", lambda question, **options: {})
     codes = [client.post("/cases", json={"question": "slow"}, headers=VIEWER).status_code
              for _ in range(11)]
     assert codes == [200] * 10 + [429]

@@ -46,7 +46,7 @@ def ask(database: str, question: str = "Finding a customer's orders is slow"):
 
 def test_each_database_reports_its_own_status(others):
     copy = status("copy")
-    assert copy["connected"] and copy["access"] == "read-only" and not copy["sql_box"]
+    assert copy["connected"] and copy["mode"] == "watch" and not copy["can_change"] and not copy["sql_box"]
     assert "the connection is not encrypted" in copy["warnings"]
     plain = status("plain")
     assert plain["connected"] and not plain["query_statistics"] and not plain["index_dry_run"]
@@ -123,7 +123,7 @@ def test_the_agent_diagnoses_another_database_but_offers_nothing(others, monkeyp
     assert case["database"] == "copy" and case["diagnosis"]["diagnosis"] == "slow_query"
     assert case["status"] == "escalated" and case["proposal"] is None
     assert "only reads this database" in str(case["decision"]["reasons"])
-    assert Q1_INDEX.sql in str(case["decision"]["next_steps"])
+    assert "CREATE INDEX CONCURRENTLY" in str(case["decision"]["next_steps"])
     # The query has the text of a test query, but outside the lab it is planned, never run.
     assert case["plan"] and all("rows" not in step for step in case["plan"])
     assert client.post(f"/cases/{case['case_id']}/approve", headers=APPROVER).status_code == 409
