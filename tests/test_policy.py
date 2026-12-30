@@ -88,6 +88,13 @@ def test_not_a_database_problem_needs_no_runbook_and_changes_nothing():
     assert "no runbook citation" not in decision.reasons
 
 
+def test_a_measured_disk_is_not_blamed():
+    answer = no_change(diagnosis="not_a_database_problem", runbook_ids=[])
+    measured = [{"name": "storage_free", "status": "ok", "value": 9e11, "high": False}]
+    assert "(CPU, memory)" in decide(answer, FACTS | {"health": measured}).reasons[0]
+    assert "(disk, CPU, memory)" in decide(answer, FACTS).reasons[0]
+
+
 def test_a_vague_question_gets_no_index():
     for question in ["Something is wrong", "The app is slow", "It takes forever, please help"]:
         decision = decide(answer(), FACTS | {"question": question})
@@ -106,3 +113,10 @@ def test_an_old_transaction_is_proof_of_pressure():
     assert decision.status == "completed" and "Session 7" in str(decision.next_steps)
     young = {"activity": {"long_transactions": [{"pid": 7, "open_seconds": 90.0}]}}
     assert decide(pressure, FACTS | young).status == "escalated"
+
+
+def test_only_the_session_at_the_front_of_a_queue_is_named():
+    queue = [{"waiter_pid": 7, "blocker_pid": 8}, {"waiter_pid": 8, "blocker_pid": 9},
+             {"waiter_pid": 6, "blocker_pid": 9}]
+    steps = decide(no_change(diagnosis="lock_wait"), FACTS | {"blockers": queue}).next_steps
+    assert len(steps) == 1 and "session 9" in steps[0]

@@ -43,6 +43,32 @@ def current_database() -> str:
     return _current.get()
 
 
+# What PostgreSQL's client says when it cannot connect, and what that means for a person.
+FAILURES = [
+    (("failed to resolve", "could not translate host name"),
+     "the address was not found; check the host name"),
+    (("password authentication failed", "no password supplied"), "wrong login name or password"),
+    (("no pg_hba.conf entry",), "the server does not accept this login from this address"),
+    (("certificate", "does not support SSL"),
+     "the server's certificate could not be checked, or it offers no encryption"),
+    (("database", "does not exist"), "there is no database with this name"),
+    (("too many", "remaining connection slots"), "the server has no free connection"),
+    (("starting up", "shutting down"), "the server is starting or stopping; try again"),
+    (("timeout expired", "Connection refused", "No route to host", "unreachable"),
+     "no answer; the server is off, or a firewall does not let this computer in"),
+]
+
+
+def explain_failure(error: psycopg.Error) -> str:
+    """Which kind of problem it is. Never the whole message: it can name hosts and logins."""
+    text = str(error)
+    for signs, meaning in FAILURES:
+        found = all if signs[0] == "database" else any
+        if found(sign in text for sign in signs):
+            return f"cannot connect: {meaning}"
+    return f"cannot connect ({type(error).__name__})"
+
+
 def _lab_login(role: str) -> dict:
     settings = get_settings()
     logins = {
@@ -96,9 +122,11 @@ def connect(role: str, autocommit: bool = False, retries: int = MAX_RETRIES,
     name = LAB if role == "agent" else current_database()
     login = _lab_login(role) if name == LAB else _other_login(name, role)
     for attempt in range(retries + 1):
+        start = time.perf_counter()
         try:
             conn = psycopg.connect(**login, connect_timeout=timeout,
                                    application_name="querymind")
+            conn.open_ms = round((time.perf_counter() - start) * 1000, 1)
             break
         except psycopg.OperationalError:  # for example, the database is restarting
             if attempt == retries:

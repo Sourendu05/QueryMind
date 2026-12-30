@@ -7,6 +7,10 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
+# Amazon's certificates, to check that an RDS server is the real one.
+RUN mkdir -p /opt/certs
+ADD --chmod=644 https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem /opt/certs/rds-global-bundle.pem
+
 COPY . .
 # Do not run the app as root.
 RUN useradd --create-home appuser

@@ -11,7 +11,7 @@ import { Button, Confirm, Details, LINK, Status, useAction, useNow } from "./par
 import { Result } from "./Result.tsx";
 import { Timeline } from "./Timeline.tsx";
 import type { AuditLine, Case, Role } from "./types.ts";
-import { capital, headline, isBusy, isExpired, modelFailed, statusOf, wasStopped } from "./words.ts";
+import { capital, headline, isBusy, isExpired, KINDS, modelFailed, statusOf, wasStopped } from "./words.ts";
 
 export function CaseView({ it, steps, role, onChange }: {
   it: Case; steps: AuditLine[]; role: Role; onChange: () => void;
@@ -24,11 +24,14 @@ export function CaseView({ it, steps, role, onChange }: {
     <article>
       <p className="text-sm break-words text-muted">Asked about {it.database}: {it.question}</p>
       <div aria-live="polite">
-        <m.h1 key={title} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }}
+        <m.h2 key={title} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }}
               className="mt-1 mb-2 text-2xl leading-snug font-semibold text-balance">
           {title}
-        </m.h1>
-        <Status tone={tone}>{status}</Status>
+        </m.h2>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <Status tone={tone}>{status}</Status>
+          {finished && it.diagnosis && <Kind of={it.diagnosis.diagnosis} />}
+        </div>
       </div>
       <Stop it={it} role={role} onChange={onChange} />
       {it.diagnosis?.answer && <p className="mt-4 max-w-prose break-words whitespace-pre-line">{it.diagnosis.answer}</p>}
@@ -55,6 +58,18 @@ export function CaseView({ it, steps, role, onChange }: {
       )}
       {finished && role === "approver" && <DeleteCase id={it.case_id} onChange={onChange} />}
     </article>
+  );
+}
+
+/** What kind of problem it is. Each kind has its own colour, and always its name too. */
+function Kind({ of }: { of: string }) {
+  const [name, hue] = KINDS[of] ?? KINDS.unknown;
+  return (
+    <span data-hue={hue} className="inline-flex items-center gap-2 rounded border border-hue bg-tint px-2 py-0.5 text-sm font-medium text-hue">
+      <span aria-hidden="true" className="h-2.5 w-2.5 rounded-[2px] bg-hue" />
+      <span className="sr-only">Kind of problem: </span>
+      {name}
+    </span>
   );
 }
 

@@ -33,6 +33,28 @@ export interface Execution {
   after?: Row;
 }
 
+/** One health number. The value is empty when it could not be measured; reason says why. */
+export interface Reading {
+  name: string;
+  unit: string;
+  source: string;
+  measured_at: string;
+  status: "ok" | "unavailable";
+  value: number | null;
+  reason: string | null;
+  limit: number | null;
+  high: boolean;
+}
+
+export interface QueryCost {
+  planner_cost: number | null;
+  real_ms: number | null;
+  expected_rows: number | null;
+  real_rows: number | null;
+  blocks_from_disk: number | null;
+  blocks_from_memory: number | null;
+}
+
 export interface Case {
   case_id: string;
   status: string;
@@ -59,8 +81,10 @@ export interface Case {
   trace: { step: number; by: string; tool: string; reason: string | null }[] | null;
   queries?: Record<string, string>; // the text behind each query handle
   blockers: Blocker[] | null;
+  lock_seen?: { at: string; rows: Blocker[] } | null; // it may have ended since
   plan: Row[] | null;
-  execution_ms: number | null;
+  query_cost?: QueryCost | null;
+  health?: Reading[] | null;
   query_stats: Row[] | null;
   own_query: string | null;
   assumed: string[] | null;

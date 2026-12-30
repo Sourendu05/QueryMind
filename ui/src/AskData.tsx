@@ -52,7 +52,7 @@ export function AskData({ database, onAsked }: { database: string; onAsked: () =
   const submit = (event: FormEvent) => { event.preventDefault(); ask(!typed); };
 
   return (
-    <Section title="Ask your data" note="A question in plain English, or a SELECT. This box only reads: it can't change anything.">
+    <Section title={`Ask about the data in ${database}`}>
       <form onSubmit={submit}>
         <label htmlFor="ask" className="text-sm text-muted">Question or SELECT for {database}</label>
         <textarea id="ask" rows={3} required minLength={3} maxLength={typed ? 5000 : 500} spellCheck={!typed} value={text}

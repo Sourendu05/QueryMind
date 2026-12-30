@@ -65,13 +65,16 @@ def _just_opened(case_id: str) -> dict:
 
 def start_case(question: str, source: str = "person", signal: str | None = None,
                parent_id: str | None = None, database: str = LAB,
-               may_act: bool = False, typed_sql: str | None = None) -> dict:
+               may_act: bool = False, typed_sql: str | None = None,
+               facts: dict | None = None) -> dict:
     """Investigate a symptom. Stops at the end, or where a human must answer.
 
     may_act: a permission given in advance may answer instead of a person. A viewer's
     question never does this, because a viewer may not approve anything.
+    facts: what code already saw, for example a lock that may end soon.
     """
     start = open_case(question, source, signal, parent_id, database, typed_sql)
+    start["facts"] = facts or {}
     return run_case(start, may_act)
 
 
@@ -284,18 +287,23 @@ def _was_automatic(case_id: str) -> bool:
 def settle_measurements() -> int:
     """Finish the cases whose index was built and whose query has run often enough since."""
     with connect("agent") as conn:
-        rows = conn.execute("SELECT id FROM cases WHERE status = 'verifying'"
-                            " AND database <> %s"
+        rows = conn.execute("SELECT id, updated_at < now() - make_interval(hours => %s)"
+                            " FROM cases WHERE status = 'verifying' AND database <> %s"
                             " AND updated_at < now() - make_interval(secs => %s)",
-                            (LAB, SETTLE_AFTER_SECONDS)).fetchall()
+                            (executor.MAX_WAIT_HOURS, LAB, SETTLE_AFTER_SECONDS)).fetchall()
     finished = 0
-    for (case_id,) in rows:
+    for case_id, too_old in rows:
         if running.is_working(case_id):  # its own test query is being timed right now
             continue
         try:
             finished += _settle(case_id)
         except (psycopg.Error, NotConfigured) as error:  # unreachable now; try again later
             logging.warning("measuring case %s: %s", case_id[:8], type(error).__name__)
+            if too_old:  # waiting longer proves nothing; a person looks at it
+                with running.working(case_id), workflow() as graph:
+                    _close_stuck_case(graph, case_id, "the database could not be reached for "
+                                      f"{executor.MAX_WAIT_HOURS} hours to measure the fix")
+                finished += 1
     return finished
 
 
@@ -386,8 +394,8 @@ def case_view(case: dict) -> dict:
     view["database"] = agents.database_of(case)
     for key in ("trace", "blockers", "plan", "execution_ms", "query_stats", "tables",
                 "indexes", "connections", "replication", "runbooks", "dry_run", "own_query",
-                "assumed",
-                "activity", "memory"):
+                "assumed", "activity", "memory", "query_cost", "health",
+                "lock_seen"):
         view[key] = facts.get(key)
     # The steps name a query by its handle; a person wants to read the query itself.
     view["queries"] = {row["handle"]: row["query"] for row in facts.get("top_queries") or []

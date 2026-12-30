@@ -1,6 +1,8 @@
 """The agent and what was built around it: tools, dry run, follow-up, report, watcher."""
 
-from app import agents, demo, executor, llm, report, watcher
+import json
+
+from app import agents, cases, demo, executor, llm, report, watcher
 from app.db import connect
 from tests.helpers import APPROVER, Q1_INDEX, VIEWER, approve, audit_lines, client, new_case
 
@@ -115,18 +117,48 @@ def test_the_report_has_the_proof_and_keeps_untrusted_text_in_code_blocks():
 def test_the_watcher_opens_one_case_for_a_lock_wait(monkeypatch):
     monkeypatch.setattr(watcher, "LOCK_SECONDS", 0)
     monkeypatch.setattr(watcher, "MAX_PER_HOUR", 10**6)  # earlier test runs count too
+    with connect("agent") as conn:  # one case an hour for each login that blocks others
+        conn.execute("UPDATE cases SET signal = NULL WHERE signal LIKE 'lock:%%'")
     waiter = demo.lock()["waiter_pid"]
 
     def opened() -> list[dict]:
         with connect("agent") as conn:
             return conn.execute("SELECT id FROM cases WHERE signal = %s"
                                 " AND created_at > now() - interval '1 minute'",
-                                (f"lock:{waiter}",)).fetchall()
+                                ("lock:sp08_app",)).fetchall()
 
     before = len(opened())
     watcher.check_once({})
     watcher.check_once({})
     assert len(opened()) == before + 1
+    case = client.get(f"/cases/{opened()[0][0]}", headers=VIEWER).json()
+    assert case["lock_seen"]["rows"][0]["waiter_pid"] == waiter
+
+
+def test_a_lock_that_ended_is_still_explained_and_changes_nothing(monkeypatch):
+    lock = demo.lock()
+    seen = agents.lock_seen(agents.call_tool("find_blockers")["data"])
+    demo.release()
+    case = cases.start_case("A session waited for a lock", facts={"lock_seen": seen})
+    view = client.get(f"/cases/{case['case_id']}", headers=VIEWER).json()
+    assert view["status"] == "completed" and view["diagnosis"]["diagnosis"] == "lock_wait"
+    assert view["blockers"] == [] and view["proposal"] is None
+    step = view["decision"]["next_steps"][0]
+    assert str(lock["blocker_pid"]) in step and "has ended by itself" in step
+
+
+def test_locks_now_names_both_sessions_and_writes_no_audit_line():
+    def now() -> dict:
+        return client.get("/databases/shopdb/locks", headers=VIEWER).json()
+
+    quiet = now()
+    assert quiet["status"] == "ok" and quiet["waiting"] == [] and quiet["deadlocks"] >= 0
+    lock = demo.lock()
+    before = audit_lines()
+    row = now()["waiting"][0]
+    assert (row["waiter_pid"], row["blocker_pid"]) == (lock["waiter_pid"], lock["blocker_pid"])
+    assert "id = ?" in row["waiter_query"] and audit_lines() == before
+    demo.release()
 
 
 def test_the_watcher_notices_a_query_that_became_slow(monkeypatch):
@@ -148,3 +180,19 @@ def test_a_check_that_works_the_second_time_is_not_missing(monkeypatch):
     assert facts["missing"] == ["search_runbooks: Boom"]
     agents.use(state, "search_runbooks", {}, by="agent")
     assert facts["missing"] == []
+
+
+def test_a_long_tool_result_loses_whole_rows_not_its_last_list():
+    tables = [{"table": f"t{number}", "columns": "x" * 300} for number in range(40)]
+    result = {"status": "ok", "reason": None,
+              "data": {"tables": tables, "indexes": [{"index": "broken", "valid": False}]}}
+    text = agents.for_model(result)
+    shown = json.loads(text)  # still whole JSON
+    assert len(text) <= agents.MAX_RESULT_CHARS and shown["rows_left_out"] > 0
+    assert shown["data"]["indexes"] == [{"index": "broken", "valid": False}]
+    assert len(result["data"]["tables"]) == 40  # the facts keep every row
+
+
+def test_a_query_with_pg_inside_a_word_is_listed():
+    run_many("SELECT id AS jpg_url FROM orders WHERE id = 5")
+    assert top_query("jpg_url")

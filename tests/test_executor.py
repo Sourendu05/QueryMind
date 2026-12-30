@@ -1,10 +1,10 @@
-"""Approval rules and the pass rule. Needs the database; changes nothing in shopdb."""
+"""Approval rules, the pass rule and the index checks. Each test starts from a reset lab."""
 
 import uuid
 
 import pytest
 
-from app import executor
+from app import demo, executor, indexes
 from app.audit import set_status
 from app.db import connect
 from tests.helpers import Q1_INDEX
@@ -47,3 +47,21 @@ def test_passing_needs_the_same_results_and_20_percent():
     assert executor.judge(100, 80.1, True) == (False, 19.9, "less than 20% faster")
     assert executor.judge(100, 120, True)[0] is False
     assert executor.judge(100, 1, False) == (False, 99.0, "results differ")
+
+
+def test_a_held_lock_stops_a_lab_fix_before_its_approval_is_used():
+    demo.lock()
+    case_id = approved_case()
+    result = executor.execute(case_id, PROPOSAL, HASH)
+    assert not result["executed"] and "waiting for a lock" in result["reason"]
+    assert executor.claim(case_id, Q1_INDEX)  # still unused
+
+
+def test_only_a_plain_index_counts_as_already_there():
+    with connect("change", autocommit=True) as conn:  # demo_reset removes both again
+        conn.execute("CREATE INDEX qm_idx_test_partial ON orders (customer_id)"
+                     " WHERE status = 'new'")
+        conn.execute("CREATE INDEX qm_idx_test_include ON orders (status) INCLUDE (customer_id)")
+    assert indexes.database_problem(indexes.make_spec("orders", ["customer_id"])) is None
+    assert indexes.database_problem(indexes.make_spec("orders", ["status", "customer_id"])) is None
+    assert "already exists" in indexes.database_problem(indexes.make_spec("orders", ["status"]))

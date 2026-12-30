@@ -163,9 +163,10 @@ export function Details({ title, hint, children }: { title: string; hint?: strin
   );
 }
 
-export function Section({ title, note, children }: { title: string; note?: string; children: ReactNode }) {
+/** A panel in the colour of the page. plain: only a heading, for a long list of sections. */
+export function Section({ title, note, plain, children }: { title: string; note?: string; plain?: boolean; children: ReactNode }) {
   return (
-    <section className="mt-8">
+    <section className={plain ? "mt-8" : "mt-5 rounded border border-line bg-tint p-4 sm:p-5"}>
       <h2 className="text-lg font-semibold">{title}</h2>
       {note && <p className="max-w-prose text-sm text-muted">{note}</p>}
       <div className="mt-2">{children}</div>

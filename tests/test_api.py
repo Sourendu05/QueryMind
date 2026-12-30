@@ -36,7 +36,7 @@ def test_status_of_the_lab_and_its_logins(monkeypatch):
     assert len(logins) == 5 and all(row["connected"] for row in logins)
     monkeypatch.setenv("DB_PORT", "1")  # nothing listens there
     lab = client.get("/databases", headers=VIEWER).json()[0]
-    assert not lab["connected"] and "OperationalError" in lab["problem"]
+    assert not lab["connected"] and "no answer" in lab["problem"]
     logins = client.get("/databases/logins", headers=VIEWER).json()
     assert logins[0]["error"] == "OperationalError"
 

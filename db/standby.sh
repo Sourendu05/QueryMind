@@ -18,4 +18,4 @@ chmod 700 "$PGDATA"
 
 # cluster_name is the name the primary shows for this standby.
 exec docker-entrypoint.sh postgres -c shared_preload_libraries=pg_stat_statements \
-  -c cluster_name=standby
+  -c track_io_timing=on -c cluster_name=standby

@@ -1,26 +1,16 @@
-// Buttons that make something go wrong in the lab, and a box to ask about the data.
+// Buttons that make something go wrong in the lab.
 
 import { type ReactNode, useEffect, useState } from "react";
 
 import { api, messageOf } from "./api.ts";
-import { AskData } from "./AskData.tsx";
 import { Button, LINK, Message, Section, Status, useAction, useNow } from "./parts.tsx";
 import type { Role } from "./types.ts";
 import type { News } from "./useNews.ts";
 import { capital, LAB } from "./words.ts";
 
-export function DemoPage({ role, database, hasSqlBox, news }: {
-  role: Role; database: string; hasSqlBox: boolean; news: News;
-}) {
-  return (
-    <>
-      <h1 className="mt-2 text-2xl font-semibold">Demo</h1>
-      {database !== LAB && <p className="mt-2">The demo buttons only work on {LAB}. Other databases have none.</p>}
-      {database === LAB && <DemoButtons role={role} news={news} />}
-      {hasSqlBox ? <AskData database={database} onAsked={news.askNow} />
-        : <p className="mt-6">{database} has no login for questions about its data.</p>}
-    </>
-  );
+export function DemoPage({ role, database, news }: { role: Role; database: string; news: News }) {
+  if (database !== LAB) return <p className="mt-2">The demo buttons only work on {LAB}. Other databases have none.</p>;
+  return <DemoButtons role={role} news={news} />;
 }
 
 function DemoButtons({ role, news }: { role: Role; news: News }) {
@@ -28,7 +18,7 @@ function DemoButtons({ role, news }: { role: Role; news: News }) {
   return (
     <>
       {!approver && <p className="mt-2">Only the approver key can use the demo buttons.</p>}
-      <Section title="Lock wait" note="One session locks an order and a second one waits. It releases itself after 120 seconds.">
+      <Section title="Lock wait (simulation)" note="A real lock that this button makes on purpose: one session locks an order and a second one waits. It ends by itself after 120 seconds.">
         <Lock approver={approver} news={news} />
       </Section>
       {approver && (

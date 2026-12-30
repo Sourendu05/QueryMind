@@ -7,7 +7,7 @@ from playwright.sync_api import Page, expect, sync_playwright
 
 URL = "http://test-ui:8501"
 VIEWER, APPROVER = "test-viewer", "test-approver"
-PAGES = ["Case", "Databases", "Demo", "Audit"]
+PAGES = ["Case", "Ask your data", "Databases", "Demo", "Audit"]
 expect.set_options(timeout=30_000)
 
 
@@ -137,7 +137,7 @@ def test_one_box_takes_a_question_or_a_select_and_never_changes_anything(page):
     page.on("request", lambda request: asked.append(request.url.rsplit("/api", 1)[-1])
             if request.method == "POST" else None)
     sign_in(page, VIEWER)
-    open_page(page, "Demo")
+    open_page(page, "Ask your data")
     box = page.get_by_label("Question or SELECT for shopdb")
     press(page, "Ask")
     expect(page.get_by_text("Understood as:")).to_be_visible()
@@ -159,7 +159,7 @@ def test_one_box_takes_a_question_or_a_select_and_never_changes_anything(page):
 
 def test_a_question_that_starts_like_sql_can_still_be_asked(page):
     sign_in(page, VIEWER)
-    open_page(page, "Demo")
+    open_page(page, "Ask your data")
     page.get_by_label("Question or SELECT for shopdb").fill("With which status are how many orders?")
     press(page, "Run SELECT")
     expect(page.get_by_role("alert")).to_contain_text("could not run it")
@@ -199,6 +199,7 @@ def test_choosing_a_database_closes_the_case_and_never_switches_by_itself(page):
     open_page(page, "Demo")
     expect(page.get_by_text("The demo buttons only work on shopdb")).to_be_visible()
     expect(page.get_by_role("button", name="Lock", exact=True)).to_have_count(0)
+    open_page(page, "Ask your data")
     expect(page.get_by_role("button", name="Ask", exact=True)).to_be_visible()
 
     # Its connection breaks: it stays chosen, so no question goes to the wrong database.
@@ -238,7 +239,7 @@ def test_auto_can_be_switched_on_and_stopped(page):
 def test_a_viewer_cannot_change_what_the_agent_may_do(page):
     sign_in(page, VIEWER)
     open_page(page, "Databases")
-    expect(page.get_by_text("Connected in")).to_have_count(2)
+    expect(page.get_by_text("Connected", exact=True)).to_have_count(2)
     expect(page.get_by_role("button", name="Change this")).to_have_count(0)
 
 
@@ -291,35 +292,30 @@ def test_a_lost_connection_is_shown_and_reading_goes_on(page):
 
 # --- stop, delete, and open pages that stay the same ------------------------------------
 
-def still_looking(route):
-    """The offline model is too fast to be stopped, so the page is told it still works."""
-    route.fulfill(json=route.fetch().json() | {
-        "status": "investigating", "working": True, "stopping": False, "source": "person",
-        "proposal": None, "diagnosis": None, "decision": None, "execution": None, "trace": None})
+LOOKING = {"status": "investigating", "working": True, "stopping": False, "source": "person",
+           "proposal": None, "diagnosis": None, "decision": None, "execution": None, "trace": None}
 
 
 def test_stop_asks_the_api_and_says_so(page):
-    page.route(re.compile(r"/api/cases/[0-9a-f-]{36}$"), still_looking)
+    # The offline model is too fast to be stopped, so the page is told that it still works. One
+    # route for the whole test: removing it while the page reads would answer a request twice.
+    told = dict(LOOKING)
+    page.route(re.compile(r"/api/cases/[0-9a-f-]{36}$"),
+               lambda route: route.fulfill(json=route.fetch().json() | told))
     sign_in(page, VIEWER)
     investigate(page, "Finding a customer's orders is slow")
     expect(page.get_by_role("heading", name="Looking for the cause in shopdb")).to_be_visible()
     with page.expect_response("**/stop") as sent:
         press(page, "Stop")
     if sent.value.status == 200:  # the click was fast enough
-        page.unroute_all()
+        told.clear()
         expect(page.get_by_role("heading", name="This investigation was stopped")).to_be_visible()
         expect(page.get_by_text("A person pressed Stop")).to_be_visible()
     else:  # it had finished already, and the page passes that on
         assert sent.value.status == 409
         expect(page.get_by_role("alert")).to_be_visible()
 
-    def stopping(route):
-        route.fulfill(json=route.fetch().json() | {
-            "status": "investigating", "working": True, "stopping": True, "source": "person",
-            "proposal": None, "diagnosis": None, "decision": None, "execution": None})
-
-    page.unroute_all()
-    page.route(re.compile(r"/api/cases/[0-9a-f-]{36}$"), stopping)
+    told |= LOOKING | {"stopping": True}
     page.goto(f"{URL}/#/case")
     page.go_back()  # a finished case is read again only when it is opened
     expect(page.get_by_text("Stopping...", exact=True)).to_be_visible()
@@ -512,3 +508,43 @@ def test_only_the_approver_can_allow_test_queries(page):
     press(page, "Allow test queries")
     press(page, "Switch off test queries")
     expect(page.get_by_role("button", name="Allow test queries")).to_be_visible()
+
+
+def test_the_databases_page_shows_health_and_a_lock_while_it_lasts(page):
+    sign_in(page, APPROVER)
+    reset(page)
+    open_page(page, "Databases")
+    expect(page.get_by_text("Nobody is waiting for a lock")).to_be_visible()
+    expect(page.get_by_text(re.compile(r"^Deadlocks: \d+"))).to_be_visible()
+    health = page.get_by_role("region", name="Health of shopdb")
+    expect(health.get_by_text(re.compile(r"^[\d.]+%, \d+ in use, \d+ allowed$"))).to_be_visible()
+    expect(health.get_by_text(re.compile(r"^[\d.]+%, [\d,.]+ GB free$|^[\d.]+% free"))).to_be_visible()
+    expect(health.get_by_text("Docker's disk")).to_be_visible()
+    # There is no standby here: a reason, and never a zero.
+    lag = health.get_by_role("listitem").filter(has_text="Standby lag")
+    expect(lag).to_contain_text("Unavailable")
+    open_page(page, "Demo")
+    press(page, "Lock")
+    open_page(page, "Databases")
+    expect(page.get_by_text("1 session waiting for a lock")).to_be_visible()
+    expect(page.get_by_text(re.compile(r"has waited \d+ s for session \d+"))).to_be_visible()
+    reset(page)
+
+
+def test_a_finished_case_names_its_kind_of_problem(page):
+    sign_in(page, APPROVER)
+    reset(page)
+    investigate(page, "Finding a customer's orders is slow")
+    expect(page.get_by_text("Kind of problem: Slow query")).to_be_visible()
+
+
+@pytest.mark.parametrize("width", [768, 1024, 1280])
+def test_the_menu_stays_on_one_row(page, width):
+    page.set_viewport_size({"width": width, "height": 800})
+    sign_in(page, APPROVER)
+    expect(page.get_by_label("Database", exact=True).get_by_role("option")).to_have_count(3)
+    for name in PAGES:
+        open_page(page, name)
+        page.wait_for_timeout(300)
+        assert page.locator("header").bounding_box()["height"] <= 64, name
+        assert page.evaluate("document.documentElement.scrollWidth") <= width, name

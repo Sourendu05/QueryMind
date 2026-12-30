@@ -15,7 +15,7 @@ export function Offer({ it, role, now, expired, onChange }: {
   // Never more than the full time: the two clocks can differ by a second.
   const left = it.expires_at ? Math.min(Date.parse(it.expires_at) - now, fix.approval_minutes * 60_000) : 0;
   return (
-    <section className={open ? "mt-6 rounded border border-l-4 border-line border-l-accent bg-panel p-4 sm:p-5" : ""}>
+    <section className={open ? "mt-6 rounded border border-l-4 border-line border-l-hue bg-tint p-4 sm:p-5" : ""}>
       <h2 className="font-semibold break-words">{open && "Suggested fix: "}{fixTitle(it)}</h2>
       {fix.why && <p className="text-muted">Because {fix.why}.</p>}
       <h3 className="mt-3 text-sm text-muted">Exact SQL that would run</h3>

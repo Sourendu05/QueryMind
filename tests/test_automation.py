@@ -3,6 +3,7 @@
 "copy" is shopdb seen as a foreign database (see test_databases.py), with a change login.
 """
 
+import psycopg
 import pytest
 
 from app import actions, cases, executor, modes, watcher
@@ -174,6 +175,18 @@ def test_a_broken_index_is_rebuilt(monkeypatch):
 
 # --- auto ---------------------------------------------------------------------------
 
+def test_an_index_the_change_login_may_not_build_is_only_advice(monkeypatch):
+    modes.set_mode("copy", "ask")
+    monkeypatch.setenv("DB_COPY_CHANGE_USER", "sp08_app")  # it does not own the tables
+    monkeypatch.setenv("DB_COPY_CHANGE_PASSWORD",
+                       get_settings().app_password.get_secret_value())
+    model_that_proposes_an_index(monkeypatch)
+    case = ask("copy").json()
+    assert case["status"] == "escalated" and case["proposal"] is None
+    assert "may not run create_index on orders" in case["decision"]["reasons"][0]
+    assert "CREATE INDEX" in case["decision"]["next_steps"][0]
+
+
 def test_auto_fixes_without_asking_and_says_so(monkeypatch):
     auto()
     model_that_proposes_an_index(monkeypatch)
@@ -244,6 +257,39 @@ def test_too_few_real_runs_prove_nothing(monkeypatch):
     handle = {"handle": "s1", "table": "orders", "columns": ["id"]}
     result = executor.measure_real_runs(handle, execution, "copy")
     assert result["passed"] is None and "often enough" in result["reason"]
+
+
+def test_a_statistics_reset_never_proves_a_fix(monkeypatch):
+    before = {"calls": 100, "total_ms": 5000.0, "mean_ms": 50.0}
+    execution = {"before": before, "start": before, "at": 0}
+    handle = {"handle": "s1", "table": "orders", "columns": ["id"]}
+    monkeypatch.setattr(executor, "index_uses", lambda name: 40)
+    # Reset, then 150 runs in 300 ms: all of them are new, and the mean is 2 ms.
+    monkeypatch.setattr(executor, "numbers", lambda proposal: {"calls": 150, "total_ms": 300.0})
+    result = executor.measure_real_runs(handle, execution, "copy")
+    assert result["passed"] and result["after"]["mean_ms"] == 2.0
+    # A reset that cannot be seen would give no time at all: that proves nothing.
+    monkeypatch.setattr(executor, "numbers", lambda proposal: {"calls": 150, "total_ms": 5000.0})
+    result = executor.measure_real_runs(handle, execution, "copy")
+    assert result["passed"] is None and "reset" in result["reason"]
+
+
+def test_a_fix_that_cannot_be_measured_for_a_day_is_closed(monkeypatch):
+    auto()
+    model_that_proposes_an_index(monkeypatch)
+    case_id = ask_as_approver()["case_id"]
+
+    def unreachable(proposal):
+        raise psycopg.OperationalError("the server is gone")
+
+    monkeypatch.setattr(executor, "numbers", unreachable)
+    assert cases.settle_measurements() == 0  # young: try again later
+    with connect("agent") as conn:
+        conn.execute("UPDATE cases SET updated_at = now() - interval '25 hours' WHERE id = %s",
+                     (case_id,))
+    assert cases.settle_measurements() == 1
+    done = client.get(f"/cases/{case_id}", headers=VIEWER).json()
+    assert done["status"] == "escalated" and "could not be reached" in done["execution"]["reason"]
 
 
 def test_a_busy_database_is_left_alone(monkeypatch):
