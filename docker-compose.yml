@@ -1,16 +1,7 @@
-# Databases the agent may look at besides shopdb. These two are lab examples; they show as "not
-# connected" until started with --profile. Add your own in .env (see README).
+# Databases the agent may look at besides shopdb. The standby is a lab example that shows as
+# "not connected" until started with --profile. Add your own in .env (see README).
 x-other-databases: &other-databases
-  OTHER_DATABASES: ${OTHER_DATABASES:-inventory,standby}
-  DB_INVENTORY_HOST: inventory
-  DB_INVENTORY_DATABASE: inventory
-  DB_INVENTORY_USER: querymind_monitor
-  DB_INVENTORY_PASSWORD: ${MONITOR_PASSWORD}
-  DB_INVENTORY_READER_USER: querymind_reader
-  DB_INVENTORY_READER_PASSWORD: ${MONITOR_PASSWORD}
-  DB_INVENTORY_CHANGE_USER: querymind_change
-  DB_INVENTORY_CHANGE_PASSWORD: ${CHANGE_PASSWORD}
-  DB_INVENTORY_SSLMODE: disable  # stays inside this Docker network
+  OTHER_DATABASES: ${OTHER_DATABASES:-standby}
   DB_STANDBY_HOST: standby
   DB_STANDBY_DATABASE: shopdb
   DB_STANDBY_USER: sp08_monitor
@@ -18,6 +9,35 @@ x-other-databases: &other-databases
   DB_STANDBY_READER_USER: sp08_reader
   DB_STANDBY_READER_PASSWORD: ${MONITOR_PASSWORD}
   DB_STANDBY_SSLMODE: disable
+
+# env_file hands a container everything in .env. An empty value here takes a secret away again.
+x-app: &app
+  DB_HOST: db
+  ADMIN_PASSWORD: ""  # the app never gets these three
+  REPLICATION_PASSWORD: ""
+  GRAFANA_PASSWORD: ""
+  # A container must never use the rights of the server it runs on.
+  AWS_EC2_METADATA_DISABLED: "true"
+
+x-test: &test
+  <<: *app
+  CLOUDWATCH_ACCESS_KEY: ""
+  CLOUDWATCH_SECRET_KEY: ""
+
+# The two setup commands need only DB_<NAME>_...
+x-setup: &setup
+  ADMIN_PASSWORD: ""
+  MONITOR_PASSWORD: ""
+  CHANGE_PASSWORD: ""
+  AGENT_PASSWORD: ""
+  REPLICATION_PASSWORD: ""
+  GRAFANA_PASSWORD: ""
+  VIEWER_API_KEY: ""
+  APPROVER_API_KEY: ""
+  GOOGLE_API_KEY: ""
+  LLM_API_KEY: ""
+  CLOUDWATCH_ACCESS_KEY: ""
+  CLOUDWATCH_SECRET_KEY: ""
 
 services:
   db:
@@ -57,25 +77,6 @@ services:
       db: { condition: service_healthy }
     restart: unless-stopped
 
-  # A second server with other tables. Starts only with: --profile inventory
-  inventory:
-    build: ./db
-    profiles: ["inventory", "traffic"]
-    entrypoint: ["bash", "/opt/setup/inventory.sh"]
-    environment:
-      POSTGRES_PASSWORD: ${ADMIN_PASSWORD}
-      POSTGRES_DB: inventory
-      MONITOR_PASSWORD: ${MONITOR_PASSWORD}
-      CHANGE_PASSWORD: ${CHANGE_PASSWORD}
-      APP_PASSWORD: ${APP_PASSWORD}
-    volumes:
-      - inventorydata:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
-      interval: 5s
-      retries: 30
-    restart: unless-stopped
-
   # Prepares another database, once: docker compose run --rm --build connect crm
   # It starts the api too, so the new lines in .env are used at once.
   connect:
@@ -83,33 +84,29 @@ services:
     profiles: ["setup"]
     entrypoint: ["bash", "/opt/setup/connect.sh"]
     env_file: .env
-    environment:  # it only needs DB_<NAME>_...
-      ADMIN_PASSWORD: ""
-      MONITOR_PASSWORD: ""
-      CHANGE_PASSWORD: ""
+    environment:
+      <<: *setup
       APP_PASSWORD: ""
-      AGENT_PASSWORD: ""
-      REPLICATION_PASSWORD: ""
-      GRAFANA_PASSWORD: ""
-      VIEWER_API_KEY: ""
-      APPROVER_API_KEY: ""
-      GOOGLE_API_KEY: ""
-      LLM_API_KEY: ""
-      CLOUDWATCH_ACCESS_KEY: ""
-      CLOUDWATCH_SECRET_KEY: ""
     depends_on: [api]
 
-  # A made-up warehouse application that works on inventory, and now and then really locks
-  # it. Starts only with: --profile traffic (which also starts inventory)
+  # The made-up warehouse database on Amazon RDS: tables, logins and planted problems.
+  # Started by db/aws-warehouse.ps1, which gives it the administrator's password.
+  warehouse:
+    build: ./db
+    profiles: ["setup"]
+    entrypoint: ["bash", "/opt/setup/warehouse.sh"]
+    env_file: .env
+    environment: *setup
+
+  # A made-up warehouse application that works on the warehouse database, and now and then
+  # really locks it. Starts only with: --profile traffic
   traffic:
     build: .
     profiles: ["traffic"]
     command: python -m app.traffic
     environment:
-      TRAFFIC_HOST: inventory
+      TRAFFIC_HOST: ${DB_WAREHOUSE_HOST:-}
       TRAFFIC_PASSWORD: ${APP_PASSWORD}
-    depends_on:
-      inventory: { condition: service_healthy }
     restart: unless-stopped
 
   # Monitoring. Starts only with: --profile monitoring
@@ -150,13 +147,7 @@ services:
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000
     env_file: .env
     environment:
-      <<: *other-databases
-      DB_HOST: db
-      ADMIN_PASSWORD: ""  # the app never gets these three
-      REPLICATION_PASSWORD: ""
-      GRAFANA_PASSWORD: ""
-      # A container must never use the rights of the server it runs on.
-      AWS_EC2_METADATA_DISABLED: "true"
+      <<: [*app, *other-databases]
     ports: ["127.0.0.1:8000:8000"]
     mem_limit: 512m  # a huge SQL box result restarts this container, not the whole server
     depends_on:
@@ -175,14 +166,7 @@ services:
     profiles: ["test"]
     command: pytest -v -p no:cacheprovider
     env_file: .env
-    environment:
-      DB_HOST: db
-      ADMIN_PASSWORD: ""
-      REPLICATION_PASSWORD: ""
-      GRAFANA_PASSWORD: ""
-      CLOUDWATCH_ACCESS_KEY: ""
-      CLOUDWATCH_SECRET_KEY: ""
-      AWS_EC2_METADATA_DISABLED: "true"
+    environment: *test
     depends_on:
       db: { condition: service_healthy }
 
@@ -201,7 +185,7 @@ services:
     command: sh -c "python -m app.rag ingest && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"
     env_file: .env
     environment:
-      DB_HOST: db
+      <<: *test
       AGENT_DATABASE: agentdb_test
       LLM_PROVIDER: fake
       WATCHER: "off"
@@ -222,12 +206,6 @@ services:
       DB_GONE_PASSWORD: none
       VIEWER_API_KEY: test-viewer
       APPROVER_API_KEY: test-approver
-      ADMIN_PASSWORD: ""
-      REPLICATION_PASSWORD: ""
-      GRAFANA_PASSWORD: ""
-      CLOUDWATCH_ACCESS_KEY: ""
-      CLOUDWATCH_SECRET_KEY: ""
-      AWS_EC2_METADATA_DISABLED: "true"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health')"]
       interval: 2s
@@ -251,4 +229,3 @@ services:
 volumes:
   dbdata:
   standbydata:
-  inventorydata:

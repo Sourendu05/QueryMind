@@ -518,8 +518,7 @@ def test_the_databases_page_shows_health_and_a_lock_while_it_lasts(page):
     expect(page.get_by_text(re.compile(r"^Deadlocks: \d+"))).to_be_visible()
     health = page.get_by_role("region", name="Health of shopdb")
     expect(health.get_by_text(re.compile(r"^[\d.]+%, \d+ in use, \d+ allowed$"))).to_be_visible()
-    expect(health.get_by_text(re.compile(r"^[\d.]+%, [\d,.]+ GB free$|^[\d.]+% free"))).to_be_visible()
-    expect(health.get_by_text("Docker's disk")).to_be_visible()
+    expect(health.get_by_text("Free storage")).to_have_count(0)  # not shown on this page
     # There is no standby here: a reason, and never a zero.
     lag = health.get_by_role("listitem").filter(has_text="Standby lag")
     expect(lag).to_contain_text("Unavailable")

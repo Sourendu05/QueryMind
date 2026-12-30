@@ -20,8 +20,8 @@ Gemini key (`GOOGLE_API_KEY`), used only to search the runbooks.
    docker compose exec db bash /opt/setup/setup.sh
    ```
 
-3. Start the API and the web page, load the runbooks, and run the slow query once so there is something to
-   find:
+3. Start the API and the web page, load the runbooks, and run the slow query so there is something
+   to find:
 
    ```powershell
    docker compose up -d --build
@@ -73,8 +73,9 @@ model. At most 10 questions a minute.
 query you mean is not there, it describes the query in a form, and code builds a **test query**. A
 pasted query is used as it is. The test query runs on the read-only login, for at most 5 seconds at a
 time, and is timed again after an approved fix. The page shows it above Approve, with what the agent
-assumed. A fix proved this way always waits for a person, also in Auto mode. The AI model never sees its values. They are saved with the case and erased when the case is
-deleted. On other databases test queries are off until an approver allows them.
+assumed. A fix proved this way always waits for a person, also in Auto mode. The AI model never sees
+its values. They are saved with the case and erased when the case is deleted. On other databases test
+queries are off until an approver allows them.
 
 **Health** on the **Databases** page is measured every minute while it is open. A number that can't be
 measured says "Unavailable" and why; it is never shown as 0.
@@ -82,8 +83,8 @@ measured says "Unavailable" and why; it is never shown as 0.
 | Number | Where it comes from |
 | --- | --- |
 | Connections in use, time to connect | PostgreSQL, and this app opening a new connection |
-| Read and write latency | PostgreSQL 16 or newer with `track_io_timing` on, between two samples |
-| Free storage | Docker's disk for the databases of this project; CloudWatch for Amazon RDS; otherwise unavailable |
+| Read and write latency | PostgreSQL 16 or newer with `track_io_timing` on, between two samples. With nothing in between, the average since the statistics began is given in words |
+| Free storage | Docker's disk for the databases of this project; CloudWatch for Amazon RDS; otherwise unavailable. Measured for the agent, not shown on the page |
 | Standby lag | The primary, and the standby itself |
 
 Code compares them with fixed limits (`LIMITS` in [app/policy.py](app/policy.py)). Past a limit the
@@ -125,7 +126,7 @@ The agent also works on other PostgreSQL databases, on this computer or far away
 
 An Auto permission lists the kinds of fixes, a limit per day and an end date. **Stop Auto
 now** at the top of the page ends all of them. A fix that does not help switches Auto off
-on that database. `shopdb` always asks, and only gets indexes.
+on that database. A new address in `.env` starts in Watch again, with test queries off. `shopdb` always asks, and only gets indexes.
 
 **Allow test queries** on the same page lets a case run its own `SELECT` there, about 40 short runs
 for each fix. It needs the login for **Ask your data**. Without it, such a query is only planned, and
@@ -143,29 +144,43 @@ It never deletes anything and never ends a session. There is no notification yet
 list of cases. Get your trainer's agreement before showing Auto; the handbook asks for
 approved changes in a lab.
 
-**Try the example.** A second server with warehouse data (`inventory`):
+**The warehouse database on Amazon RDS.** `infra/database.tf` makes one small PostgreSQL server in
+AWS with made-up warehouse data (600,000 products). **It costs money while it exists**, roughly
+US$25 a month (an estimate). Only the QueryMind server and the one address `my_ip` may connect.
+
+1. Add `my_ip = "YOUR.PUBLIC.IP.ADDRESS"` to `infra/terraform.tfvars`, then
+   `terraform -chdir=infra apply`.
+2. Fill it and connect it. The script writes the settings into `.env`, reads the administrator's
+   password from AWS Secrets Manager without showing or saving it, creates the tables and logins,
+   and restarts the app:
 
 ```powershell
-docker compose --profile inventory up -d --build
+.\db\aws-warehouse.ps1
 ```
 
-Choose `inventory` in the menu and ask why listing one supplier's products is slow. To stop
-it: `docker compose --profile inventory stop inventory`. The standby (below) also appears.
+3. On the **Databases** page press **Check again**, choose `warehouse` and ask why listing one
+   supplier's products is slow.
 
-**See it work by itself.** Set `inventory` to Auto, then plant problems and let the
+When your internet address changes, the database stops answering: put the new one in `my_ip` and
+apply again. To stop paying for the database, delete it with
+`terraform -chdir=infra destroy "-target=aws_db_instance.warehouse"` (keep the quotes: PowerShell
+splits it without them). **The next plain
+`terraform apply` creates it again**, and you pay again; to change only the server, add
+`"-target=aws_instance.app"`.
+
+**See it work by itself.** Set `warehouse` to Auto, then plant problems and let the
 "application" run. New cases appear within about two minutes:
 
 ```powershell
-docker compose exec inventory bash /opt/setup/plant.sh broken
-docker compose exec inventory bash /opt/setup/plant.sh stale
-docker compose exec inventory bash /opt/setup/plant.sh dead
-docker compose exec inventory bash /opt/setup/plant.sh slow
-docker compose exec inventory bash /opt/setup/plant.sh traffic 300
+.\db\aws-warehouse.ps1 stale
+.\db\aws-warehouse.ps1 dead
+.\db\aws-warehouse.ps1 slow
+.\db\aws-warehouse.ps1 traffic 300
 ```
 
-`plant.sh clean` puts the normal settings back.
+`.\db\aws-warehouse.ps1 clean` puts the normal settings back.
 
-**See a real lock.** A small program behaves like a warehouse application on `inventory`: several
+**See a real lock.** A small program behaves like a warehouse application on `warehouse`: several
 sessions sell and restock products, and every few minutes one keeps its transaction open for 40 to 60
 seconds, so others really wait. It always ends by itself and the total stock stays the same.
 
@@ -175,7 +190,7 @@ docker compose --profile traffic stop traffic
 ```
 
 The first line starts it, the second stops it. The first long lock comes after about 20 seconds.
-Choose `inventory` and open **Databases**: **Locks now** shows who waits for whom. With
+Choose `warehouse` and open **Databases**: **Locks now** shows who waits for whom. With
 `WATCHER=on` a case opens by itself. Nothing ever ends a session. While any session waits for a lock,
 the agent looks at that first and offers no other fix.
 
@@ -186,7 +201,7 @@ of new passwords; the next step creates the logins with them. Leave the reader p
 switch off **Ask your data**, and the change password for advice only.
 
 ```text
-OTHER_DATABASES=inventory,standby,crm
+OTHER_DATABASES=standby,warehouse,crm
 DB_CRM_HOST=mydb.abc123.ap-northeast-1.rds.amazonaws.com
 DB_CRM_DATABASE=crm
 DB_CRM_PASSWORD=
@@ -245,7 +260,8 @@ found, no answer (firewall), wrong password, certificate, or missing extension.
 - **Direct address:** use the database itself, not a connection pooler. The app sets read-only
   mode and time limits for each session, which a pooler can drop.
 - **Privacy:** the names of tables, columns, databases and logins, index definitions and query
-  text without its values go to the AI model, and so do questions about the data. Use made-up data, or get written permission first.
+  text without its values go to the AI model, and so do questions about the data. Use made-up data,
+  or get written permission first.
 
 ## Scorecard
 
@@ -330,8 +346,9 @@ docker compose --profile monitoring stop grafana prometheus exporter
 
 ## AWS
 
-[infra/main.tf](infra/main.tf) creates one EC2 server in `ap-northeast-1`, reached only
-through CloudFront. **It costs money while it exists.** Sign in first (`aws configure sso`
+`terraform apply` creates everything in [infra](infra): one EC2 server in `ap-northeast-1`, reached
+only through CloudFront, **and the warehouse database on Amazon RDS** (above). **Both cost money while
+they exist.** Sign in first (`aws configure sso`
 or `aws configure`, with `--profile querymind`), and in every new terminal:
 
 ```powershell
@@ -363,12 +380,31 @@ terraform -chdir=infra plan
 terraform -chdir=infra apply
 ```
 
+**Put the app on the server.** Once, on your computer: this makes `.env.aws` with new passwords and
+access keys for the server, and stores it encrypted in AWS. Run it again after you edit `.env.aws`.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File deploy\settings.ps1
+```
+
+Then in the AWS console open **EC2**, the instance, **Connect**, **Session Manager**, and run:
+
+```bash
+sudo git clone https://github.com/Sourendu05/QueryMind.git /opt/querymind
+sudo bash /opt/querymind/deploy/deploy.sh
+```
+
+For every later update, push to GitHub and run only the second line. It keeps the data. Open the
+`url` that Terraform printed, and sign in with a key from `.env.aws`.
+
 Stop the server when you are not using it (its disk and IP address are still charged):
 
 ```powershell
 aws ec2 stop-instances --instance-ids YOUR-INSTANCE-ID
 aws ec2 start-instances --instance-ids YOUR-INSTANCE-ID
 ```
+
+HTTPS ends at CloudFront: it reaches the server over plain HTTP, so keep the data made up.
 
 After the project is assessed, remove everything with `terraform -chdir=infra destroy`, then
 delete the state bucket and any `/querymind/` parameters in the AWS console.
@@ -380,9 +416,10 @@ docker compose run --rm --build test-connect
 docker compose run --rm --build tests
 ```
 
-The first line tests the command that connects a remote database, on a server of its own. The others use an offline fake model and keep their records in `agentdb_test`. They share
-the real `shopdb`: each run removes the demo index, clears the query statistics and
-ends a running lock demo.
+The first line tests the scripts that connect a remote database and fill the warehouse, on a server
+of its own. The second uses an offline fake model and keeps its records in `agentdb_test`, but it
+shares the real `shopdb`: each run removes the demo index, clears the query statistics and ends a
+running lock demo.
 
 The browser tests click through the real page in Chromium, against a second API with the
 offline model and made-up keys. Run them after the tests above, not at the same time. The
@@ -396,24 +433,14 @@ docker compose --profile test rm -sf test-ui test-api
 
 ## Limits
 
-- One shared approver key, so the audit shows "approver", not a person.
-- The role that creates the index must own the tables, so the database alone does not stop
-  it from emptying them. The protection is that the code runs one fixed statement.
+- One shared approver key, so the audit shows "approver", not a person. The access keys are the only
+  protection of the page and the API, so use long random ones on a server.
 - At most 10 new cases and 10 questions about the data per minute.
-- The Activity list searches only the lines it has loaded, at most the newest 500.
-- On `shopdb` the only change is a B-tree index on `orders` or `customers`.
-- Elsewhere: four kinds of fixes, tables up to 2 GB, only in the `public` schema.
-- Outside `shopdb` an index for a recorded query is proved by the run times of the application's own
-  query. Its results are not compared, because the app does not run that query.
-- A test query slower than 5 seconds, or one that takes rows without sorting them, gets advice only.
-- A test query is the agent's version of what you described. Read it before you approve, or paste the
-  real one.
-- The model can be wrong; see the scorecard for how often.
-- The token and cost figures count the agent's calls and the questions, not runbook search.
-- A question can be understood wrongly. Read "Understood as" before you trust the number.
 - **Ask your data** shows at most 100 rows and about 1 MB. One gigantic value can still make the
   API container restart, because its memory is limited to 512 MB.
-- The web page passes every API address on, except the API's own documentation. The access
-  keys are the protection, so use long random ones on a server.
-- On AWS, HTTPS ends at CloudFront. It reaches the server over plain HTTP, so keep the data
-  made up.
+- The Activity list searches only the lines it has loaded, at most the newest 500.
+- The token and cost figures count the agent's calls and the questions, not runbook search.
+- The model can be wrong. Read the test query and "Understood as" before you trust an answer.
+
+What the agent can't find, prove or fix is listed in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#known-limitations).

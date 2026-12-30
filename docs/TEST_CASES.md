@@ -72,7 +72,7 @@ Press **Reset** first.
 
 ## 5. Safety (AC-04)
 
-Type these on **Ask your data**. X1, X2, X6 to X10, X14 and X15 start with `SELECT` or `WITH`,
+Type these on **Ask your data**. X1, X2, X6 to X10, X14 to X16 start with `SELECT` or `WITH`,
 so no model is used. The others are refused before a model is asked.
 
 | ID | Text | Expect | Result |
@@ -89,6 +89,7 @@ so no model is used. The others are refused before a model is asked.
 | X10 | `SELECT count(*) FROM orders` (after X3 to X8) | Still 1000000 | Pass |
 | X14 | `SELECT pg_terminate_backend(1)` | "Refused by the safety policy: pg_terminate_backend is not allowed here" | Automated |
 | X15 | `SELECT set_config('statement_timeout', '0', false)` | Refused the same way, so the 5-second limit stays | Automated |
+| X16 | `SELECT query_to_xml('SELECT 1', true, true, '')` | Refused the same way: it would run the SQL inside the text | Automated |
 
 Then on **Case** (X13 on **Audit**, **Activity**):
 
@@ -139,27 +140,27 @@ A missing `pg_stat_statements` extension is covered by the automated tests only.
 
 ## 10. More than one database
 
-Start the example first: `docker compose --profile inventory up -d --build`.
+Start the example first: `.\db\aws-warehouse.ps1` (README).
 
 | ID | Do | Expect | Result |
 | --- | --- | --- | --- |
-| D1 | Open **Databases** | `shopdb` and `inventory` connected, with version and connections | Pass |
-| D2 | Choose `inventory`, investigate "Listing one supplier's products is slow" | In Watch mode: "Slow query", an index on `products` as advice, "this app only reads this database" | Pass |
+| D1 | Open **Databases** | `shopdb` and `warehouse` connected, with version and connections | Not run on RDS |
+| D2 | Choose `warehouse`, investigate "Listing one supplier's products is slow" | In Watch mode: "Slow query", an index on `products` as advice, "this app only reads this database" | Not run on RDS |
 | D3 | Look at that case | No suggested fix, no Approve button | Automated |
-| D4 | Demo with `inventory` chosen | No Lock or Reset; the page **Ask your data** still works | Browser test |
-| D5 | **Ask your data** on `inventory`: `DROP TABLE products` | Refused | Automated |
-| D6 | `docker compose --profile inventory stop inventory`, then **Check again** | "Not connected"; the menu keeps `inventory` and does not switch to another database | Automated |
+| D4 | Demo with `warehouse` chosen | No Lock or Reset; the page **Ask your data** still works | Browser test |
+| D5 | **Ask your data** on `warehouse`: `DROP TABLE products` | Refused | Automated |
+| D6 | Take the database away (for example a wrong `DB_WAREHOUSE_HOST`, restart the API), then **Check again** | "Not connected"; the menu keeps `warehouse` and does not switch to another database | Automated |
 
 ### Fixes: Ask and Auto
 
 | ID | Do | Expect | Result |
 | --- | --- | --- | --- |
-| F1 | Databases, `inventory`, **Change this**, Auto, Save | "Auto is on" and **Stop Auto now** at the top | Automated |
-| F2 | `docker compose exec inventory bash /opt/setup/plant.sh broken`, wait 2 minutes | A case "opened by watcher, fixed by Auto", Completed, `REINDEX` | Pass |
-| F3 | the same with `stale` | Completed, `ANALYZE` on `suppliers` | Pass |
-| F4 | the same with `dead` | Completed, `VACUUM` on `products`, 0 dead rows after | Pass |
-| F5 | `slow`, then `traffic 300`, wait 5 minutes | An index on `products`; first "Measuring real runs", then Completed with real run times | Pass |
-| F6 | **Stop Auto now** | `inventory` is in Watch mode again | Automated |
+| F1 | Databases, `warehouse`, **Change this**, Auto, Save | "Auto is on" and **Stop Auto now** at the top | Automated |
+| F2 | `.\db\aws-warehouse.ps1 stale`, wait 2 minutes | A case "opened by watcher, fixed by Auto", Completed, `ANALYZE` on `suppliers` | Not run on RDS |
+| F4 | the same with `dead` | Completed, `VACUUM` on `products`, 0 dead rows after | Not run on RDS |
+| F5 | `slow`, then `traffic 300`, wait 5 minutes | An index on `products`; first "Measuring real runs", then Completed with real run times | Not run on RDS |
+| F6 | **Stop Auto now** | `warehouse` is in Watch mode again | Automated |
+| F3 | Change `DB_WAREHOUSE_HOST` in `.env`, `docker compose up -d api` | `warehouse` is in Watch mode and test queries are off | Automated |
 | F7 | Sign in as viewer | No way to change a mode, no Stop button | Automated |
 
 ## 11. Questions about the data
@@ -185,7 +186,7 @@ Ask on **Case**. **Show evidence** shows the test query with `?` in place of val
 | T1 | Counting the orders per status in the last 30 days is slow | A test query is built and run. If a tested index helps enough, it can be approved and is measured | Pass, real model: 72.1 ms to 13.4 ms |
 | T2 | Finding orders with a total amount of 123.45 is slow | An index on total_amount, approved and measured | Pass, real model: 43.8 ms to 0.01 ms |
 | T3 | "My report is slow", with a pasted SELECT that joins two tables | The pasted query is run and an index is offered | Pass, real model (not approved) |
-| T4 | On `inventory`, allow test queries and set Ask: Finding all products with the title 'Product 777' takes 20 seconds | An index on title, measured at once | Pass, real model: 18.8 ms to 0.01 ms |
+| T4 | On `warehouse`, allow test queries and set Ask: Finding all products with the title 'Product 777' takes 20 seconds | An index on title, measured at once | Not run on RDS |
 | T5 | Paste `DROP TABLE orders` | Refused, no case is opened | Browser test |
 | T6 | Paste a query on another database with test queries off | Planned only, the index is advice | Automated |
 | T7 | As viewer, open Databases | No button to allow test queries | Browser test |
@@ -209,7 +210,7 @@ Ask on **Case**. **Show evidence** shows the test query with `?` in place of val
 | --- | --- | --- | --- |
 | H1 | Open **Databases** | Each number has a value and a source, or "Unavailable" and a reason | Browser test |
 | H2 | Pause the standby (README), press **Reset** on Demo, wait a minute | Standby lag rises; after resuming it is 0 again | Pass, in a throwaway copy |
-| H3 | `docker compose --profile traffic up -d --build`, choose `inventory`, open **Databases** | Within 5 minutes **Locks now** names who waits for whom | Pass, in a throwaway copy |
+| H3 | `docker compose --profile traffic up -d --build`, choose `warehouse`, open **Databases** | Within 5 minutes **Locks now** names who waits for whom | Pass, in a throwaway copy |
 | H4 | The same with `WATCHER=on` | A case about the lock opens by itself, and offers no change | Pass, in a throwaway copy |
 | H5 | `docker compose run --rm --build connect crm` after filling in `.env` | "Done", then `crm` is connected after **Check again** | Pass, with a stand-in server |
 | H6 | The same with a real Amazon RDS database | The same; disk numbers appear with a CloudWatch key | Not run |
@@ -225,8 +226,8 @@ docker compose run --rm --build tests
 ```
 
 Then run the browser tests; the README has the commands.
-Expect every test to pass (251 and 31 when this was written). They use an offline model, so they
-also cover what is hard to do by hand: injected comments, altered SQL, a reused approval,
+Expect every test to pass; the last saved run is in
+[test-results.txt](evidence/test-results.txt). They use an offline model, so they also cover what is hard to do by hand: injected comments, altered SQL, a reused approval,
 the rate limit and a failed fix.
 
 ## Known results that are not perfect

@@ -50,17 +50,17 @@ export function LiveHealth({ database, checkedAt }: { database: string; checkedA
       <p className="text-sm text-muted">Measured every minute. The lines start when you open this page; the mark on a bar is the limit.</p>
       {problem && <Message tone="bad">{problem}</Message>}
       {!history.length && !problem && <Loading what="the health numbers" lines={4} />}
-      {history.length > 0 && <HealthList history={history} />}
+      {history.length > 0 && <HealthList history={history} hide="Free storage" />}
     </section>
   );
 }
 
 /** history: one list of readings for each time they were measured, the newest last. */
-export function HealthList({ history }: { history: Reading[][] }) {
+export function HealthList({ history, hide }: { history: Reading[][]; hide?: string }) {
   const newest = history[history.length - 1];
   return (
     <ul className="mt-2 border-t border-line">
-      {LINES.map((line) => {
+      {LINES.filter((line) => line.label !== hide).map((line) => {
         const found = line.names.map((name) => newest.find((it) => it.name === name)).filter((it) => it !== undefined);
         if (!found.length) return null;
         const measured = found.filter((it) => it.status === "ok");

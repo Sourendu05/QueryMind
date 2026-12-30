@@ -10,7 +10,7 @@ from app.policy import LIMITS, MIN_OPERATIONS, Diagnosis, decide, is_high
 from tests.helpers import VIEWER, audit_lines, client
 from tests.test_databases import others  # noqa: F401
 
-EVERYWHERE = [name for name in health.UNITS if name not in health.RDS_ONLY]
+EVERYWHERE = [name for name in health.UNITS if not name.startswith(("disk_", "cloudwatch_"))]
 START = {"timing": "on", "reset": "monday", "reads": 100, "read_ms": 50.0,
          "writes": 10, "write_ms": 5.0}
 
@@ -67,6 +67,8 @@ def test_latency_is_the_difference_between_two_samples():
     read, write = health.between(START, START | {"reads": 300, "read_ms": 150.0})
     assert (read.value, read.operations) == (0.5, 200)
     assert write.status == "unavailable" and "nothing to measure" in write.reason
+    assert "average since the statistics began is 0.5 ms over 10 writes" in write.reason
+    assert write.value is None
 
 
 def test_a_statistics_reset_gives_no_latency():

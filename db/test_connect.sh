@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests connect.sh on a PostgreSQL server that lives only inside this container.
+# Tests connect.sh and warehouse.sh on a PostgreSQL server that lives only inside this container.
 #   docker compose run --rm --build test-connect
 set -uo pipefail
 export PATH="$PATH:/usr/lib/postgresql/17/bin"
@@ -90,6 +90,43 @@ check "an ordinary login cannot do it" "may not create or change the logins" \
 check "nor can one that may write" "may not create or change the logins" \
   "$(connect clerk clerk-secret)"
 check "missing setting" "DB_CRM_PASSWORD is empty" "$(DB_CRM_PASSWORD= connect master x)"
+
+# --- the made-up warehouse (warehouse.sh), with the same kind of administrator -----------
+sql "CREATE DATABASE warehouse OWNER master"
+sql "CREATE EXTENSION pg_stat_statements" warehouse
+export DB_WAREHOUSE_HOST=127.0.0.1 DB_WAREHOUSE_DATABASE=warehouse DB_WAREHOUSE_SSLMODE=disable
+export DB_WAREHOUSE_PASSWORD=monitor-secret DB_WAREHOUSE_CHANGE_PASSWORD=change-secret
+warehouse() { PGUSER=master PGPASSWORD=admin-secret bash warehouse.sh "$@" 2>&1; }
+as_app() { PGPASSWORD=app-secret psql -qAt -h 127.0.0.1 -U warehouse_app -d warehouse -c "$1" 2>&1; }
+
+out="$(APP_PASSWORD='app secret' warehouse setup)"
+check "a bad password stops the setup" "has a space or a special letter" "$out"
+if grep -q "done:" <<<"$out"; then echo "FAIL  it said done anyway"; failed=1; fi
+export APP_PASSWORD=app-secret
+check "the warehouse is made" "done: setup" "$(warehouse setup)"
+check "and can be made again" "done: setup" "$(warehouse setup)"
+check "its tables belong to an ordinary role, whose rights the agent gets" "warehouse_owner|f|t" \
+  "$(sql "SELECT tableowner, pg_has_role('querymind_change','master','MEMBER'),
+                 pg_has_role('querymind_change','warehouse_owner','USAGE')
+          FROM pg_tables WHERE tablename = 'products'" warehouse)"
+check "the application can sign in and sell" "499" \
+  "$(as_app "UPDATE products SET stock = 499 WHERE id = 1 RETURNING stock")"
+check "but nothing else" "permission denied" "$(as_app "UPDATE products SET title = 'x' WHERE id = 1")"
+sql "CREATE INDEX qm_idx_products_title_stock ON products (title, stock);
+     CREATE INDEX products_price ON products (price)" warehouse
+warehouse slow >/dev/null
+check "slow removes every index of the agent and no other" "products_pkey,products_price" \
+  "$(sql "SELECT string_agg(indexname, ',' ORDER BY indexname) FROM pg_indexes WHERE tablename = 'products'" warehouse)"
+for round in 1 2 3 4 5 6; do
+  sql "ANALYZE suppliers" warehouse
+  warehouse stale >/dev/null
+done
+# More than 20% is what app/policy.py calls old statistics.
+check "stale still works the sixth time" "t" \
+  "$(sql "SELECT n_mod_since_analyze > 0.25 * n_live_tup FROM pg_stat_user_tables WHERE relname = 'suppliers'" warehouse)"
+warehouse dead >/dev/null
+check "dead leaves many dead rows" "t" \
+  "$(sql "SELECT n_dead_tup > 0.25 * n_live_tup FROM pg_stat_user_tables WHERE relname = 'products'" warehouse)"
 
 pg_ctl -s -w stop; start "-c ssl=on"  # without the statistics library
 check "missing extension" "Missing extension: pg_stat_statements" "$(connect master admin-secret)"

@@ -7,28 +7,8 @@ from datetime import datetime, timedelta
 import pytest
 
 from app import agents, cases, executor, running
-from tests.helpers import APPROVER, Q1_INDEX, QUESTION, VIEWER, client, new_case
-
-
-def start(headers=VIEWER) -> dict:
-    reply = client.post("/cases?wait=false", json={"question": QUESTION}, headers=headers)
-    assert reply.status_code == 200
-    return reply.json()
-
-
-def read(case_id: str) -> dict:
-    reply = client.get(f"/cases/{case_id}", headers=VIEWER)
-    assert reply.status_code == 200
-    return reply.json()
-
-
-def finished(case_id: str) -> dict:
-    """Read the case as the web page does, until nothing works on it."""
-    deadline = time.monotonic() + 60
-    while (case := read(case_id))["working"]:
-        assert time.monotonic() < deadline, "the case never finished"
-        time.sleep(0.1)
-    return case
+from tests.helpers import (APPROVER, Q1_INDEX, QUESTION, VIEWER, client, finished, new_case, read,
+                           start)
 
 
 def approve(case_id: str):

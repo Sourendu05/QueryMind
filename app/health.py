@@ -25,7 +25,7 @@ FIRST_SAMPLE_SECONDS = 2   # the very first time, two samples are taken this far
 KEEP_SECONDS = 55          # a younger result is used again, so that every reader sees the same
 OLD_SAMPLE_SECONDS = 600   # an older sample says little about now: start again
 # These run in our own Docker setup, on the same disk as this container.
-DOCKER_HOSTS = {"db", "standby", "inventory"}
+DOCKER_HOSTS = {"db", "standby"}
 
 # The names of all numbers, with their unit, in the order the page shows them.
 UNITS = {
@@ -37,8 +37,6 @@ UNITS = {
     "replica_lag_seconds": "seconds", "replica_lag_bytes": "bytes",
     "cloudwatch_lag": "seconds",
 }
-# Only an Amazon RDS server has these three.
-RDS_ONLY = ("disk_read_latency", "disk_write_latency", "cloudwatch_lag")
 
 
 class Reading(BaseModel):
@@ -56,7 +54,8 @@ class Reading(BaseModel):
 def ok(name: str, value: float, source: str, note: str | None = None,
        operations: int | None = None, measured_at: datetime | None = None) -> Reading:
     return Reading(name=name, unit=UNITS[name], source=source, status="ok",
-                   value=float(f"{value:.6g}") if value < 1000 else round(value, 1), reason=note, operations=operations,
+                   value=float(f"{value:.6g}") if value < 1000 else round(value, 1),
+                   reason=note, operations=operations,
                    measured_at=measured_at or datetime.now(timezone.utc))
 
 
@@ -116,8 +115,11 @@ def between(before: dict, after: dict) -> list[Reading]:
                                      "the next sample can be used", LATENCY_SOURCE))
         elif operations == 0:
             what = "read from" if name == "read_latency" else "written to"
-            found.append(unavailable(name, f"nothing to measure: nothing was {what} disk "
-                                     "between two samples", LATENCY_SOURCE))
+            reason = f"nothing to measure: nothing was {what} disk between two samples"
+            if after[count]:  # not a reading of now, so it stays in the text and has no value
+                reason += (f"; the average since the statistics began is "
+                           f"{after[total] / after[count]:.3g} ms over {after[count]:,} {count}")
+            found.append(unavailable(name, reason, LATENCY_SOURCE))
         else:
             found.append(ok(name, spent / operations, LATENCY_SOURCE, operations=operations))
     return found

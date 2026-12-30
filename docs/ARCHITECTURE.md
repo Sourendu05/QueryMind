@@ -85,12 +85,13 @@ that can't be measured is "unavailable" with a reason.
 `find_blockers` sees any lock wait on the server. The watcher looks for one every 15 seconds and opens at
 most one case an hour for each login that blocks. The case keeps the lock as it was when it was seen,
 because it has often ended before the model answers. The profile `traffic` (`app/traffic.py`) makes such
-locks the way an application does, on `inventory` only, with its own limited login.
+locks the way an application does, on `warehouse` (Amazon RDS) only, with its own limited login.
 
 ## Watch, Ask and Auto
 
 `app/modes.py` keeps what the agent may do on each database. Only the approver sets it, and
-the model never sees it. An Auto permission is an approval given in advance: it names the
+the model never sees it. It is saved with the server's address: another address in `.env` starts in
+Watch. An Auto permission is an approval given in advance: it names the
 database, the kinds of fixes, a limit per day and an end date (at most 30 days).
 
 ```mermaid
@@ -158,8 +159,8 @@ flowchart LR
 
 `app/testquery.py` holds all of it. The model never writes SQL here either: it names tables, columns and
 conditions. Its conditions may go beyond the question ("out of stock" is `stock = 0`), but each one is
-shown above Approve, and so is each value of the question that the query leaves out. `now()` becomes one fixed moment, so "the last 30 days" means the same rows before
-and after. In the lab the results must be identical; elsewhere the application may have written in
+shown above Approve, and so is each value of the question that the query leaves out. `now()` becomes
+one fixed moment, so "the last 30 days" means the same rows before and after. In the lab the results must be identical; elsewhere the application may have written in
 the meantime, and the case then says that they were not compared.
 
 ## Data and models
@@ -178,7 +179,9 @@ the meantime, and the case then says that they were not compared.
 
 - `docs/evidence/scorecard-before.txt` and `scorecard-after.txt`: the same ten problems
   asked of the old fixed pipeline and of the agent.
-- `docs/evidence/test-results.txt`: the automated tests.
+- `docs/evidence/test-results.txt`: the automated tests, counted per file.
+- `docs/evidence/screens`: every page in light and dark, with the offline test model. The
+  `warehouse` in them is a stand-in on the same computer, not Amazon RDS.
 - `docs/openapi.json`: the API contract.
 
 ## Why the page does not wait
@@ -232,7 +235,10 @@ answer is "not clear". So the model cannot quietly add a condition of its own.
   30 largest tables are looked at.
 - An index login has the owner's rights. The database blocks `DROP` for it, but could not
   stop a `DELETE`; the protection is that the app has no such statement.
-- "Faster" outside the lab compares averages of real traffic, so other load can influence it.
+- Outside the lab only tables up to 2 GB are changed.
+- "Faster" outside the lab compares averages of real traffic, so other load can influence it, and the
+  results are not compared: the app does not run that query.
+- A test query that takes some rows without sorting them gets advice only.
 - The demo buttons work on `shopdb` only. In the lab `ANALYZE` and `VACUUM` are only advised.
 - In the lab, a recorded query that is not an approved test query can be planned and tried. An index for
   it can only be approved after the agent describes it as the case's own test query.
@@ -252,9 +258,9 @@ answer is "not clear". So the model cannot quietly add a condition of its own.
   disk is. CloudWatch measures the disk itself.
 - The limits for health numbers are general ones, not tuned for one server.
 - The model can be wrong. The scorecard shows how often, on a small set of planted problems.
-- One shared approver key, so the audit shows "approver", not a person.
 - "Ask your data" cannot total per day or month, join more than two tables, or find rows that are
   missing. Words such as "yesterday" are refused. The model can still misread a question.
+- What limits the page and the API (keys, calls per minute, rows shown) is in the README.
 - A name typed without quotes, in a case or a question, reaches the model.
 - The watcher runs in the single API process. It opens cases but sends no notification.
 - On AWS, CloudFront reaches the server over plain HTTP. Keep the data made up.

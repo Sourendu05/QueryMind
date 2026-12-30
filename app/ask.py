@@ -295,14 +295,14 @@ class Builder:
 
     def _limit(self) -> tuple[int | None, str]:
         if not self.form.limit:
-            return console.MAX_ROWS, ""
+            return console.MAX_ROWS + 1, ""  # one more, to know whether there are more
         text = self._real(self.form.limit)
         if not text.isdecimal() or int(text) < 1:
             raise CannotRun("it is not clear how many rows you want")
         number = int(text)
         if number > console.MAX_ROWS:
-            return console.MAX_ROWS, f" (you asked for {number} rows; at most " \
-                                     f"{console.MAX_ROWS} are shown)"
+            return console.MAX_ROWS + 1, f" (you asked for {number} rows; at most " \
+                                         f"{console.MAX_ROWS} are shown)"
         return number, f", only the first {number}"
 
     # --- filters ---

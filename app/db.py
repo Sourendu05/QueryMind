@@ -1,7 +1,8 @@
 """Database connections, with few rights and never as the admin.
 
-shopdb (the lab) has five logins. Another database has one for reading and, if its
-owner wants fixes, one for changes. Code that should look at another database runs inside:  with using("inventory"): ...
+shopdb (the lab) has five logins. Another database has one for monitoring and, if its owner
+wants them, one for reading the data and one for changes. Code that should look at another
+database runs inside:  with using("warehouse"): ...
 """
 
 import time

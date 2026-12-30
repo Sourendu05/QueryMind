@@ -1,4 +1,4 @@
-"""A made-up warehouse application at work on the inventory database. Not part of the agent.
+"""A made-up warehouse application at work on the warehouse database. Not part of the agent.
 
 Several workers sell and restock products in normal transactions. Every few minutes one keeps
 its transaction open for 40 to 60 seconds, like a program that waits for a person, so others
@@ -16,6 +16,8 @@ import time
 
 import psycopg
 
+from app.config import RDS_CERTIFICATES
+
 WORKERS = 4
 POPULAR = 12                    # they all sell the same few products, so they meet
 PAUSE_SECONDS = (1.0, 4.0)      # between two sales
@@ -26,7 +28,8 @@ FIRST_HOLD = 20
 
 def connect() -> psycopg.Connection:
     return psycopg.connect(
-        host=os.environ["TRAFFIC_HOST"], dbname="inventory", user="warehouse_app",
+        host=os.environ["TRAFFIC_HOST"], dbname="warehouse", user="warehouse_app",
+        sslmode="verify-full", sslrootcert=RDS_CERTIFICATES,
         password=os.environ["TRAFFIC_PASSWORD"], connect_timeout=5,
         application_name="warehouse")
 

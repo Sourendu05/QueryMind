@@ -9,28 +9,11 @@ from app import agents, cases, demo, executor, llm, running, watcher
 from app.audit import set_status
 from app.db import connect
 from tests.helpers import (APPROVER, Q1_INDEX, QUESTION, VIEWER, approve, audit_lines, client,
-                           new_case)
-
-
-def start(question: str = QUESTION) -> str:
-    reply = client.post("/cases?wait=false", json={"question": question}, headers=VIEWER)
-    return reply.json()["case_id"]
-
-
-def read(case_id: str):
-    return client.get(f"/cases/{case_id}", headers=VIEWER)
+                           finished, new_case, read, start)
 
 
 def stop(case_id: str, headers=VIEWER):
     return client.post(f"/cases/{case_id}/stop", headers=headers)
-
-
-def finished(case_id: str) -> dict:
-    deadline = time.monotonic() + 30
-    while (case := read(case_id).json())["working"]:
-        assert time.monotonic() < deadline, "the case never finished"
-        time.sleep(0.05)
-    return case
 
 
 def delete(*case_ids: str, headers=APPROVER, **body):
@@ -69,11 +52,11 @@ def held_model(monkeypatch):
 
 def test_stop_discards_the_running_model_call_and_keeps_its_cost(held_model):
     asked, answer = held_model
-    case_id = start()
+    case_id = start()["case_id"]
     assert asked.wait(20)
     reply = stop(case_id)
     assert reply.status_code == 200 and reply.json()["stopping"]
-    assert read(case_id).json()["working"]  # still "Stopping...", nothing is pretended
+    assert read(case_id)["working"]  # still "Stopping...", nothing is pretended
     answer.set()
     case = finished(case_id)
     assert case["status"] == "escalated" and case["decision"]["reasons"] == [agents.STOPPED]
@@ -94,7 +77,7 @@ def test_stop_between_two_tools_runs_no_further_tool(monkeypatch):
         return result
 
     monkeypatch.setattr(agents, "call_tool", stop_after_the_first)
-    case = finished(start())
+    case = finished(start()["case_id"])
     assert case["decision"]["reasons"] == [agents.STOPPED] and len(called) == 1
 
 
@@ -107,7 +90,7 @@ def test_stop_during_the_checks_by_code_offers_nothing(monkeypatch):
         return real(name, *arguments)
 
     monkeypatch.setattr(agents, "call_tool", stop_at_a_check)
-    case = finished(start())
+    case = finished(start()["case_id"])
     assert case["status"] == "escalated" and case["proposal"] is None
     assert case["diagnosis"] is None and case["decision"]["reasons"] == [agents.STOPPED]
 
@@ -132,7 +115,7 @@ def test_stop_ends_a_wait_for_a_busy_model():
 def test_what_is_finished_or_waiting_for_a_person_cannot_be_stopped():
     case_id = new_case()["case_id"]
     assert stop(case_id).status_code == 409
-    assert read(case_id).json()["status"] == "awaiting_approval"
+    assert read(case_id)["status"] == "awaiting_approval"
     assert stop("nowhere").status_code == 404
     assert client.post(f"/cases/{case_id}/stop").status_code == 401
 
@@ -267,7 +250,7 @@ def test_changes_moves_on_news_and_never_by_itself():
 
 def test_changes_names_the_cases_that_are_being_worked_on(held_model):
     asked, answer = held_model
-    case_id = start()
+    case_id = start()["case_id"]
     assert asked.wait(20)
     assert client.get("/changes", headers=VIEWER).json()["working"] == [case_id]
     answer.set()

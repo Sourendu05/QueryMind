@@ -69,6 +69,8 @@ def create_tables() -> None:
         # May a case's own test query be run there, or only planned?
         """ALTER TABLE modes
              ADD COLUMN IF NOT EXISTS test_queries boolean NOT NULL DEFAULT false""",
+        # Which server all this was allowed for. Another address in .env starts in watch again.
+        "ALTER TABLE modes ADD COLUMN IF NOT EXISTS address text",
         # How long each tool took, and whether it failed.
         """CREATE TABLE IF NOT EXISTS tool_metrics (
              id bigserial PRIMARY KEY,

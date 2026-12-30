@@ -7,13 +7,13 @@ import { api, setKey, whenSignedOut } from "./api.ts";
 import { AskData } from "./AskData.tsx";
 import { CasePage } from "./CasePage.tsx";
 import { DemoPage } from "./DemoPage.tsx";
-import { Button, Loading, Message, useAction } from "./parts.tsx";
+import { Ago, Button, Loading, Message, useAction } from "./parts.tsx";
 import { SignIn } from "./SignIn.tsx";
 import { chooseTheme, isDark } from "./theme.ts";
 import type { Database, Role } from "./types.ts";
 import { useDatabases } from "./useDatabases.ts";
 import { useNews } from "./useNews.ts";
-import { ago, LAB } from "./words.ts";
+import { LAB } from "./words.ts";
 
 // Loaded only when someone opens them.
 const AuditPage = lazy(() => import("./AuditPage.tsx"));
@@ -187,17 +187,6 @@ function DatabaseMenu({ databases, chosen, onChoose }: {
       </select>
     </>
   );
-}
-
-/** "checked 12 s ago". Counts by itself, so the rest of the page is not drawn again. */
-export function Ago({ since }: { since: number }) {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 5000);
-    return () => clearInterval(timer);
-  }, [since]);
-  return since ? `checked ${ago(now - since)}` : null;
 }
 
 function ThemeButton({ look }: { look: string }) {

@@ -7,7 +7,7 @@ monitoring and query roles). The later steps are plain Python: they collect thei
 proof (lock, replication and optimization roles) and apply the rules (validation).
 
 python -m app.agents "finding a customer's orders is slow"
-python -m app.agents --database inventory "listing a supplier's products is slow"
+python -m app.agents --database warehouse "listing a supplier's products is slow"
 python -m app.agents --show CASE_ID
 """
 
@@ -24,7 +24,7 @@ from langgraph.types import interrupt
 from mcp import Client
 from pydantic import ValidationError
 
-from app import actions, executor, indexes, llm, modes, running, testquery
+from app import actions, executor, llm, modes, running, testquery
 from app.audit import audit, record_tool, set_status
 from app.db import LAB, NotConfigured, using
 from app.mcp_server import server
@@ -275,17 +275,8 @@ def investigate(state: State) -> State:
         diagnosis = None  # validation closes the case and says why
 
     if diagnosis:
-        answer = diagnosis.model_dump()
-        # The undo command is built by code: a model once invented an index name.
-        answer["rollback"] = "none"
-        try:
-            spec = indexes.make_spec(diagnosis.table, diagnosis.columns,
-                                     any_table=database_of(state) != LAB)
-            answer["rollback"] = f"A human runs: DROP INDEX {spec.name};"
-        except ValueError:
-            pass
-        return {"status": "investigating", "facts": facts, "diagnosis": answer, "usage": spent}
-    return {"status": "investigating", "facts": facts, "diagnosis": None, "usage": spent}
+        diagnosis = diagnosis.model_dump()
+    return {"status": "investigating", "facts": facts, "diagnosis": diagnosis, "usage": spent}
 
 
 # --- roles: collect proof independently --------------------------------------

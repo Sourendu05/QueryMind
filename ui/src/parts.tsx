@@ -6,7 +6,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { messageOf, serverNow } from "./api.ts";
 import type { Row } from "./types.ts";
-import type { Tone } from "./words.ts";
+import { ago, type Tone } from "./words.ts";
 
 const TONES: Record<Tone, string> = {
   good: "border-good text-good",
@@ -91,6 +91,17 @@ export function useNow(running: boolean): number {
     return () => clearInterval(timer);
   }, [running]);
   return now;
+}
+
+/** "checked 12 s ago". Counts by itself, so the rest of the page is not drawn again. */
+export function Ago({ since }: { since: number }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 5000);
+    return () => clearInterval(timer);
+  }, [since]);
+  return since ? `checked ${ago(now - since)}` : null;
 }
 
 /** Grey lines in the place of something that is being read. */

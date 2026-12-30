@@ -3,10 +3,9 @@
 import { useState } from "react";
 
 import { api } from "./api.ts";
-import { Ago } from "./App.tsx";
 import { LiveHealth } from "./Health.tsx";
 import { LocksNow } from "./Locks.tsx";
-import { Button, Details, Loading, Status, Table, useAction } from "./parts.tsx";
+import { Ago, Button, Details, Loading, Status, Table, useAction } from "./parts.tsx";
 import type { Database, ModeName, Role, Row } from "./types.ts";
 import type { useDatabases } from "./useDatabases.ts";
 import type { News } from "./useNews.ts";

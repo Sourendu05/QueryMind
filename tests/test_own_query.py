@@ -301,4 +301,4 @@ def test_ask_your_data_still_ignores_capitals_and_limits_rows():
     with connect("reader") as conn:
         query, _, _ = ask.Builder(form, ask.read_schema(conn), question, []).build()
         text = query.as_string(conn)
-    assert "lower(" in text and text.endswith("LIMIT 100")
+    assert "lower(" in text and text.endswith("LIMIT 101")  # one more than shown

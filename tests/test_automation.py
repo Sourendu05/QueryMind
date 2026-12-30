@@ -101,6 +101,23 @@ def test_names_are_checked_before_they_reach_sql():
             actions.action_of(proposal, "copy")
 
 
+def test_a_new_server_address_starts_in_watch_again(monkeypatch):
+    proposal = {"action": "analyze", "table": "customers"}
+    permission = auto()["permission_id"]
+    monkeypatch.setenv("DB_COPY_READER_PASSWORD", "any")
+    modes.allow_test_queries("copy", True)
+    case_id, hashed = answered(proposal, permission)
+    monkeypatch.setenv("DB_COPY_HOST", "another.example.com")
+    now = modes.get("copy")
+    assert (now["mode"], now["permission_id"], now["test_queries"]) == ("watch", None, False)
+    refused = executor.execute(case_id, proposal, hashed, "copy")
+    assert not refused["executed"] and "only reads" in refused["reason"]
+    # A choice for the new server does not bring back what the old one had.
+    assert modes.allow_test_queries("copy", True)["mode"] == "watch"
+    monkeypatch.setenv("DB_COPY_HOST", "db")
+    assert modes.get("copy")["mode"] == "watch"
+
+
 # --- ask --------------------------------------------------------------------------
 
 def test_ask_builds_the_index_and_proves_it_with_real_runs(monkeypatch):

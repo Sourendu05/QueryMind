@@ -218,7 +218,14 @@ def test_joins_text_dates_and_limits_mean_what_they_say(model):
 def test_asking_for_too_many_rows_says_so(model):
     model(**ORDERS, columns=["id"], limit="[value1]")
     body = post("Show 5000 orders").json()
-    assert len(body["rows"]) == 100 and "asked for 5000" in body["understood"]
+    assert len(body["rows"]) == 100 and "asked for 5000" in body["understood"] and body["more"]
+    assert not post("Show 100 orders").json()["more"]  # exactly what was asked
+
+
+def test_a_longer_result_never_looks_complete(model):
+    model(**ORDERS, columns=["id"])
+    body = post("Show the orders").json()
+    assert len(body["rows"]) == 100 and body["more"]
 
 
 # --- limits and failures ----------------------------------------------------------------------

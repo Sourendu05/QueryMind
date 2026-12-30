@@ -267,27 +267,19 @@ def _check_index(answer: Diagnosis, facts: dict) -> tuple[Proposal | None, str, 
         return None, "the dry run does not make the query clearly cheaper", []
 
     advice = [f"A person can test and run: {spec.sql};"]
-    if not facts.get("lab", True):
-        if "create_index" not in facts.get("allowed", []):
-            return (None, "this app only reads this database, so it offers nothing to approve",
-                    advice)
-        if own and facts.get("cannot_prove"):
-            return None, facts["cannot_prove"], advice
-        return Proposal(table=spec.table, columns=list(spec.columns),
-                        handle=answer.query_handle, why="the dry run makes the query clearly "
-                        "cheaper", cost_before=dry_run["cost_before"],
-                        cost_after=dry_run["cost_after"]), "", []
-    if own:
-        if facts.get("cannot_prove"):
-            return None, facts["cannot_prove"], advice
-        return Proposal(table=spec.table, columns=list(spec.columns), handle=OWN,
+    lab = facts.get("lab", True)
+    if not lab and "create_index" not in facts.get("allowed", []):
+        return None, "this app only reads this database, so it offers nothing to approve", advice
+    if own and facts.get("cannot_prove"):
+        return None, facts["cannot_prove"], advice
+    proposal = Proposal(table=spec.table, columns=list(spec.columns), handle=answer.query_handle,
                         why="the dry run makes the query clearly cheaper",
-                        cost_before=dry_run["cost_before"], cost_after=dry_run["cost_after"]), "", []
-    query = QUERIES.get(facts["query_stats"][0]["query_id"])
-    if query is None or query.table != spec.table:
-        return None, "no approved test query can measure this index", advice
-    proposal = Proposal(table=spec.table, columns=list(spec.columns), test_query=query.id,
                         cost_before=dry_run["cost_before"], cost_after=dry_run["cost_after"])
+    if lab and not own:  # an approved test query measures it
+        query = QUERIES.get(facts["query_stats"][0]["query_id"])
+        if query is None or query.table != spec.table:
+            return None, "no approved test query can measure this index", advice
+        proposal.handle, proposal.test_query = None, query.id
     return proposal, "", []
 
 
@@ -347,17 +339,18 @@ def refuse_typed_sql(sql: str) -> str | None:
     if first_word not in ("SELECT", "WITH"):
         found = first_word[:30] or "an empty statement"
         return f"only SELECT queries are allowed, not {found}"
-    # A read-only login may still end its own login's other sessions, or lift its time limit.
-    # U&"..." spells a name in code numbers, which would hide these names.
-    found = SESSION_FUNCTIONS.search(text)
+    found = REFUSED_FUNCTIONS.search(text)
     if found:
         return f"{found[1] or 'U&'} is not allowed here"
     return None
 
 
-SESSION_FUNCTIONS = re.compile(
-    r'(?<![\w$])"?(pg_terminate_backend|pg_cancel_backend|set_config)\b|(?<![\w$])U&"',
-    re.IGNORECASE)
+# A read-only login may still end its own login's other sessions, or lift its time limit. The
+# second line runs SQL that is hidden in a text value, so it could call the first ones.
+# U&"..." spells a name in code numbers, which would hide all of them.
+REFUSED_FUNCTIONS = re.compile(
+    r'(?<![\w$])"?(pg_terminate_backend|pg_cancel_backend|set_config'
+    r'|(?:query|cursor)_to_xml\w*|ts_stat|ts_rewrite)\b|(?<![\w$])U&"', re.IGNORECASE)
 
 
 # --- advice when nothing is offered for approval ------------------------------

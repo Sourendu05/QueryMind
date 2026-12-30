@@ -1,8 +1,6 @@
--- The login of the made-up warehouse application (app/traffic.py). Safe to run again: the
--- inventory container runs it at every start, so an existing volume gets it too.
+-- The login of the made-up warehouse application (app/traffic.py). Safe to run again.
 \set ON_ERROR_STOP on
--- Otherwise the statistics would keep the text of ALTER ROLE, with the password in it.
-SET pg_stat_statements.track_utility = off;
+-- APP_PASSWORD arrives already scrambled (db/warehouse.sh), so no statistics keep it.
 \getenv app_pw APP_PASSWORD
 SELECT 'CREATE ROLE warehouse_app LOGIN'
  WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'warehouse_app') \gexec

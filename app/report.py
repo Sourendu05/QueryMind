@@ -49,7 +49,7 @@ def build(case: dict) -> str:
             proposal["sql"], *([f"Why: {proposal['why']}"] if proposal.get("why") else []),
             *([f"Planner cost in the dry run: {proposal['cost_before']:.0f} -> "
                f"{proposal['cost_after']:.0f}"] if proposal.get("cost_before") else []),
-            f"Undo: {cases.undo(view)}"])
+            f"Undo: {view['undo']}"])
     section("Why nothing more was done", decision.get("reasons", []))
     section("What a person can try", decision.get("next_steps", []))
     before, after = execution.get("before"), execution.get("after")

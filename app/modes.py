@@ -9,6 +9,7 @@ The lab (shopdb) is always "ask", and only for an index. The model never sees or
 any of this.
 
 Apart from the mode, an approver can allow test queries (app/testquery.py) on a database.
+Both count only for the server they were given for: a new address in .env starts in watch.
 """
 
 import uuid
@@ -17,7 +18,7 @@ from psycopg.rows import dict_row
 
 from app.actions import KINDS
 from app.audit import audit
-from app.config import get_other_databases
+from app.config import OtherDatabase, get_other_databases
 from app.db import LAB, connect
 
 MAX_PER_DAY = 10
@@ -36,6 +37,19 @@ def has_reader(database: str) -> bool:
     return database == LAB or bool(getattr(other, "reader_user", ""))
 
 
+def _address(database: str) -> str:
+    other = get_other_databases().get(database)
+    if not isinstance(other, OtherDatabase):  # its settings are wrong or missing
+        return ""
+    return f"{other.host}:{other.port}/{other.database}"
+
+
+def _forget_other_server(conn, database: str) -> None:
+    """What was allowed on an earlier server must not come back with the next choice."""
+    conn.execute("DELETE FROM modes WHERE database = %s AND address IS DISTINCT FROM %s",
+                 (database, _address(database)))
+
+
 def get(database: str) -> dict:
     """The mode now. A permission that has ended counts as "ask"."""
     if database == LAB:
@@ -50,7 +64,8 @@ def get(database: str) -> dict:
             " (SELECT count(*) FROM approvals a WHERE a.database = modes.database"
             "   AND a.permission_id IS NOT NULL"
             "   AND a.used_at > now() - interval '24 hours') AS used_today"
-            " FROM modes WHERE database = %s", (database,)).fetchone()
+            " FROM modes WHERE database = %s AND address = %s",
+            (database, _address(database))).fetchone()
     if row is None:
         return {"mode": "watch", "actions": [], "daily_limit": None, "expires_at": None,
                 "permission_id": None, "note": None, "used_today": 0, "test_queries": False}
@@ -99,16 +114,18 @@ def set_mode(database: str, mode: str, actions: list[str] | None = None,
     else:
         actions, daily_limit, days = [], None, None
     with connect("agent") as conn:
+        _forget_other_server(conn, database)
         conn.execute(
-            "INSERT INTO modes (database, mode, actions, daily_limit, expires_at,"
-            " permission_id, note) VALUES (%(database)s, %(mode)s, %(actions)s, %(limit)s,"
-            " now() + make_interval(days => %(days)s), %(permission)s, %(note)s)"
+            "INSERT INTO modes (database, address, mode, actions, daily_limit, expires_at,"
+            " permission_id, note) VALUES (%(database)s, %(address)s, %(mode)s, %(actions)s,"
+            " %(limit)s, now() + make_interval(days => %(days)s), %(permission)s, %(note)s)"
             " ON CONFLICT (database) DO UPDATE SET mode = excluded.mode,"
             " actions = excluded.actions, daily_limit = excluded.daily_limit,"
             " expires_at = excluded.expires_at, permission_id = excluded.permission_id,"
             " note = excluded.note, changed_at = now()",
-            {"database": database, "mode": mode, "actions": actions, "limit": daily_limit,
-             "days": days, "permission": permission, "note": note})
+            {"database": database, "address": _address(database), "mode": mode,
+             "actions": actions, "limit": daily_limit, "days": days,
+             "permission": permission, "note": note})
     audit(None, f"mode:{mode}", {"database": database, "actions": actions,
                                  "daily_limit": daily_limit, "days": days,
                                  "permission": permission, "note": note}, actor=actor)
@@ -122,10 +139,12 @@ def allow_test_queries(database: str, allowed: bool) -> dict:
     if allowed and not has_reader(database):
         raise ValueError("this database has no login for reading its data; see the README")
     with connect("agent") as conn:
+        _forget_other_server(conn, database)
         conn.execute(
-            "INSERT INTO modes (database, mode, test_queries) VALUES (%s, 'watch', %s)"
+            "INSERT INTO modes (database, address, mode, test_queries)"
+            " VALUES (%s, %s, 'watch', %s)"
             " ON CONFLICT (database) DO UPDATE SET test_queries = excluded.test_queries,"
-            " changed_at = now()", (database, allowed))
+            " changed_at = now()", (database, _address(database), allowed))
     audit(None, f"test_queries:{'on' if allowed else 'off'}", {"database": database},
           actor="approver")
     return get(database)

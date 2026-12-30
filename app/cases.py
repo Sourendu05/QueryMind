@@ -404,25 +404,16 @@ def case_view(case: dict) -> dict:
         view["queries"][OWN] = view["own_query"]
     # The exact SQL a human is asked to approve. None when nothing may be approved.
     proposal = (case.get("decision") or {}).get("proposal")
-    view["proposal"] = None
+    view["proposal"], view["undo"] = None, "none"
     if proposal:
         spec = actions.action_of(proposal, view["database"])
         view["proposal"] = {"action": spec.kind} | proposal | {
-                                       "sql": spec.sql, "target": spec.table,
-                                       "approval_minutes": executor.APPROVAL_MINUTES}
-    view["undo"] = undo(view)
+            "sql": spec.sql, "target": spec.table,
+            "approval_minutes": executor.APPROVAL_MINUTES}
+        # What a person can do to take the fix back. The app never does it.
+        view["undo"] = (f"A human runs: DROP INDEX {spec.name};" if spec.kind == "create_index"
+                        else "Nothing to undo: this fix changes no data.")
     return view
-
-
-def undo(view: dict) -> str:
-    """What a person can do to take the fix back. The app never does it."""
-    proposal = view["proposal"]
-    if not proposal:
-        return "none"
-    if proposal["action"] != "create_index":
-        return "Nothing to undo: this fix changes no data."
-    name = actions.action_of(proposal, view["database"]).name
-    return f"A human runs: DROP INDEX {name};"
 
 
 def command_line() -> None:
