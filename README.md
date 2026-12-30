@@ -40,10 +40,10 @@ runs: it fills in a form, and code checks it and builds the SQL.
 
 ## Architecture
 
-![AWS architecture: users reach the EC2 server through CloudFront; the agent works on a local PostgreSQL and on Amazon RDS](docs/images/aws-architecture.png)
+![QueryMind architecture: users reach the EC2 server through CloudFront, and the agent works on PostgreSQL in Docker and on Amazon RDS](docs/images/architecture.png)
 
-*The deployed system. Dark numbers follow one case; purple letters show how it is set up and updated.
-A sharper version is in [aws-architecture.svg](docs/images/aws-architecture.svg).*
+*The system as deployed on AWS. Solid lines are the running app, numbered along one case; steps 4 to 6
+repeat until the agent has an answer. Dashed lines are setup and updates. Larger: [SVG](docs/images/architecture.svg).*
 
 On your own computer the same containers run without the AWS parts. This is the path of one case:
 
