@@ -1,274 +1,334 @@
 # QueryMind
 
-An AI agent that investigates why a PostgreSQL database is slow or blocked. The model
-chooses read-only tools, tests an index idea without creating it, and asks a human to approve.
-The app then creates the index and measures again. All data is made up.
+An AI agent that finds out why a PostgreSQL database is slow or blocked, suggests one checked fix,
+and proves with measurements that it helped. **A person approves the fix before anything changes.**
+It is a training project (SP-08, Agentic Database Reliability Engineering). All data is made up.
 
-How it works and what it may not do: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+![A case waiting for approval: the suggested index, the exact SQL, the risk and how to undo it](docs/images/case-approval.png)
 
-## First-time setup
+*The agent found a slow query and suggests an index. Nothing happens until someone presses Approve.*
 
-You need Docker (Rancher Desktop or Docker Engine) and two API keys: one for your chat model
-provider (any with an OpenAI-style API: set `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY`) and a
-Gemini key (`GOOGLE_API_KEY`), used only to search the runbooks.
+## Contents
 
-1. Copy `.env.example` to `.env` and fill in every password and key.
-2. Create the database. **`setup.sh` erases all data in it.**
+1. [What it does](#what-it-does)
+2. [Architecture](#architecture)
+3. [Run it on your computer](#run-it-on-your-computer)
+4. [Your first case](#your-first-case)
+5. [The pages](#the-pages)
+6. [Settings](#settings)
+7. [Optional parts](#optional-parts): standby, monitoring, watcher, backup drill
+8. [Connect another database](#connect-another-database)
+9. [Deploy to AWS](#deploy-to-aws)
+10. [Tests](#tests)
+11. [Troubleshooting](#troubleshooting)
+12. [Safety and limits](#safety-and-limits)
+13. [Project folders](#project-folders)
 
-   ```powershell
-   docker compose up -d --build --wait db
-   docker compose exec db bash /opt/setup/setup.sh
-   ```
+## What it does
 
-3. Start the API and the web page, load the runbooks, and run the slow query so there is something
-   to find:
-
-   ```powershell
-   docker compose up -d --build
-   docker compose exec api python -m app.rag ingest
-   docker compose exec api python -m app.benchmark
-   ```
-
-Run `docker compose restart api` again whenever you rerun `setup.sh`.
-
-A database created by an older version needs this once (erases nothing):
-
-```powershell
-docker compose up -d --build
-docker compose exec db bash -c 'psql -q -U postgres -d shopdb -v reader_pw="$MONITOR_PASSWORD" -f /opt/setup/reader.sql'
-docker compose exec db psql -U postgres -d shopdb -f /opt/setup/agent.sql
-docker compose exec api python -m app.rag ingest
-```
-
-## Use
-
-Open `http://localhost:8501` and sign in with a key from `.env`. The approver key can do
-everything; the viewer key can look, create cases, stop them and ask about the data.
-
-1. **Case:** describe the symptom and watch each step of the agent. The answer comes first.
-   If there is a fix, read the exact SQL, the risk and how to undo it, then Approve or Reject
-   (approver) within 10 minutes. After approval the same page compares the time before and
-   after. **Show evidence** opens the plan, statistics and runbooks. Earlier cases are listed
-   beside it. If the change did not help enough, the agent looks again in a follow-up case.
-   If you have the slow query, open **Paste the slow query**; it needs real values.
-   **Stop** ends an investigation: a model call that is already running may finish, but its
-   answer is not used. A fix that is already running is never stopped halfway.
-   The approver can delete cases: one, several (**Select**) or all finished ones of a database.
-   A deleted case leaves the list and can't be opened; its audit lines, approvals and costs stay.
-2. **Ask your data:** a question in plain English or a `SELECT` (below).
-3. **Databases:** which ones are connected, their health, who waits for a lock now, and what the
-   agent may do on each.
-4. **Demo:** make a lock wait, make a query slow, and reset.
-5. **Audit:** totals, who did what in plain words, and the database right now.
-
-**Ask your data** takes a question in plain English or a `SELECT`. A `SELECT` runs as typed,
-without the AI model. For a question, the model only fills in a form (table, columns, filters,
-total, order); code checks every name and builds the `SELECT`, and the page shows it with
-"Understood as". It can join two linked tables, filter, count, add up and sort. It can't do
-totals per day or month, "customers without orders" or percentages, and says so. Write dates as
-`2026-12-31`, and put names in quotes: quoted text, numbers and emails are hidden from the
-model. At most 10 questions a minute.
-
-**A query that was never recorded.** The agent first looks in the database's own statistics. If the
-query you mean is not there, it describes the query in a form, and code builds a **test query**. A
-pasted query is used as it is. The test query runs on the read-only login, for at most 5 seconds at a
-time, and is timed again after an approved fix. The page shows it above Approve, with what the agent
-assumed. A fix proved this way always waits for a person, also in Auto mode. The AI model never sees
-its values. They are saved with the case and erased when the case is deleted. On other databases test
-queries are off until an approver allows them.
-
-**Health** on the **Databases** page is measured every minute while it is open. A number that can't be
-measured says "Unavailable" and why; it is never shown as 0.
-
-| Number | Where it comes from |
+| Problem | What the agent does |
 | --- | --- |
-| Connections in use, time to connect | PostgreSQL, and this app opening a new connection |
-| Read and write latency | PostgreSQL 16 or newer with `track_io_timing` on, between two samples. With nothing in between, the average since the statistics began is given in words |
-| Free storage | Docker's disk for the databases of this project; CloudWatch for Amazon RDS; otherwise unavailable. Measured for the agent, not shown on the page |
-| Standby lag | The primary, and the standby itself |
+| Missing index | Tests an index without creating it, then suggests `CREATE INDEX` |
+| Old statistics | Suggests `ANALYZE` (advice only on the lab database) |
+| Many dead rows | Suggests `VACUUM (ANALYZE)` (advice only on the lab database) |
+| Broken index | Suggests `REINDEX INDEX CONCURRENTLY` (not on the lab database) |
+| Sessions waiting for a lock | Names who blocks whom. A person decides; it never ends a session |
+| Too many connections, slow disk, standby lag | Explains and advises |
 
-Code compares them with fixed limits (`LIMITS` in [app/policy.py](app/policy.py)). Past a limit the
-agent only advises. On Windows, Docker's disk is a virtual one: your own disk can fill up first.
+You can also ask questions about the data in plain English. The AI model never writes the SQL that
+runs: it fills in a form, and code checks it and builds the SQL.
 
-**Open pages stay up to date.** Every 4 seconds each visible page asks if anything changed, and
-reads its data again only then. The databases are checked when you open or return to the page
-after 30 seconds, and every minute on the Databases page.
+## Architecture
 
-**Choose the database** in the menu at the top. Refreshing the page signs you out, because
-the key is never saved. Only the light or dark theme is remembered.
+![AWS architecture: users reach the EC2 server through CloudFront; the agent works on a local PostgreSQL and on Amazon RDS](docs/images/aws-architecture.png)
 
-**How the page is built:** React and TypeScript in [ui/src](ui/src). Docker builds it, so you
-need no Node on your computer. nginx serves the files and passes `/api/...` on to the API.
-After a change: `docker compose up -d --build ui`.
+*The deployed system. Dark numbers follow one case; purple letters show how it is set up and updated.
+A sharper version is in [aws-architecture.svg](docs/images/aws-architecture.svg).*
 
-The same actions are available as an API at `http://localhost:8000/docs`.
+On your own computer the same containers run without the AWS parts. This is the path of one case:
 
-**Watcher (optional):** set `WATCHER=on` in `.env`, then run `docker compose up -d api`
-(a plain restart does not reread `.env`). Every minute it
-looks at every database for trouble (slow queries, waiting sessions, a health number past its
-limit) and opens a case by itself, at most 6 an hour for each
-database. It is off by default because every case is a paid model call.
-A database in **Auto** mode (below) is always watched, also with `WATCHER=off`.
-Reset and Approve run the slow query many times themselves, so the watcher may open a case
-for it right after them.
+```mermaid
+flowchart LR
+    ask[A person describes the problem] --> agent[AI model picks read-only tools]
+    agent --> rules[Code checks the rules]
+    rules -->|safe fix found| approve{A person approves?}
+    rules -->|no safe fix| advice[Advice only]
+    approve -->|yes| fix[Run one fix once] --> measure[Measure again]
+    approve -->|no| closed[Rejected]
+    measure -->|same rows, at least 20% faster| done[Completed]
+    measure -->|otherwise| person[Escalated: a person looks]
+```
 
-## Other databases
-
-The agent also works on other PostgreSQL databases, on this computer or far away. PostgreSQL
-14 or newer; 16 or newer to show plans and test index ideas. An approver chooses on the
-**Databases** page what it may do on each one:
-
-| Mode | What happens |
+| Part | Built with |
 | --- | --- |
-| **Watch** (the start) | It finds problems and advises. It changes nothing |
-| **Ask** | It prepares the fix and waits for Approve, at most 10 minutes per proposal |
-| **Auto** | It fixes problems without asking, under a permission given in advance |
+| Web page (`ui`) | React, TypeScript and Tailwind, served by nginx |
+| API and agent (`api`) | Python 3.12, FastAPI, LangGraph, MCP tools |
+| Databases (`db`, `standby`) | PostgreSQL 17 with pgvector and HypoPG |
+| Monitoring | postgres-exporter, Prometheus, Grafana |
+| Cloud | Terraform: CloudFront, EC2, Amazon RDS |
 
-An Auto permission lists the kinds of fixes, a limit per day and an end date. **Stop Auto
-now** at the top of the page ends all of them. A fix that does not help switches Auto off
-on that database. A new address in `.env` starts in Watch again, with test queries off. `shopdb` always asks, and only gets indexes.
+More detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-**Allow test queries** on the same page lets a case run its own `SELECT` there, about 40 short runs
-for each fix. It needs the login for **Ask your data**. Without it, such a query is only planned, and
-an index for it is only advice.
+## Run it on your computer
 
-| Problem | Fix |
-| --- | --- |
-| Missing index | `CREATE INDEX CONCURRENTLY` |
-| Old statistics | `ANALYZE` |
-| Many dead rows | `VACUUM (ANALYZE)` |
-| Broken index | `REINDEX INDEX CONCURRENTLY` |
-| Lock wait, too many connections, an old open transaction, slow server | None: it explains, a person acts |
+Works on Windows, macOS and Linux. Python and Node are **not** needed: everything runs in Docker.
 
-It never deletes anything and never ends a session. There is no notification yet: look at the
-list of cases. Get your trainer's agreement before showing Auto; the handbook asks for
-approved changes in a lab.
+### What you need
 
-**The warehouse database on Amazon RDS.** `infra/database.tf` makes one small PostgreSQL server in
-AWS with made-up warehouse data (600,000 products). **It costs money while it exists**, roughly
-US$25 a month (an estimate). Only the QueryMind server and the one address `my_ip` may connect.
+- **Git**
+- **Docker with Compose**: [Docker Desktop](https://docs.docker.com/get-started/get-docker/),
+  [Rancher Desktop](https://rancherdesktop.io/) (choose the `dockerd (moby)` engine), or Docker Engine
+  on Linux. Keep about 10 GB of disk and 4 GB of memory free.
+- **Two keys for the AI model**, unless you only want the offline trial in step 3:
+  - a chat model from any provider with an OpenAI-style API (address, model name and key);
+  - a Gemini key from [Google AI Studio](https://aistudio.google.com/apikey), used only to search the
+    runbooks, which are short written procedures.
 
-1. Add `my_ip = "YOUR.PUBLIC.IP.ADDRESS"` to `infra/terraform.tfvars`, then
-   `terraform -chdir=infra apply`.
-2. Fill it and connect it. The script writes the settings into `.env`, reads the administrator's
-   password from AWS Secrets Manager without showing or saving it, creates the tables and logins,
-   and restarts the app:
+Check that Docker is running. Both commands must print a version:
 
-```powershell
-.\db\aws-warehouse.ps1
+```shell
+docker version
+docker compose version
 ```
 
-3. On the **Databases** page press **Check again**, choose `warehouse` and ask why listing one
-   supplier's products is slow.
+### Step 1: get the code
 
-When your internet address changes, the database stops answering: put the new one in `my_ip` and
-apply again. To stop paying for the database, delete it with
-`terraform -chdir=infra destroy "-target=aws_db_instance.warehouse"` (keep the quotes: PowerShell
-splits it without them). **The next plain
-`terraform apply` creates it again**, and you pay again; to change only the server, add
-`"-target=aws_instance.app"`.
-
-**See it work by itself.** Set `warehouse` to Auto, then plant problems and let the
-"application" run. New cases appear within about two minutes:
-
-```powershell
-.\db\aws-warehouse.ps1 stale
-.\db\aws-warehouse.ps1 dead
-.\db\aws-warehouse.ps1 slow
-.\db\aws-warehouse.ps1 traffic 300
+```shell
+git clone https://github.com/Sourendu05/QueryMind.git
+cd QueryMind
 ```
 
-`.\db\aws-warehouse.ps1 clean` puts the normal settings back.
+Run every later command in this folder.
 
-**See a real lock.** A small program behaves like a warehouse application on `warehouse`: several
-sessions sell and restock products, and every few minutes one keeps its transaction open for 40 to 60
-seconds, so others really wait. It always ends by itself and the total stock stays the same.
+### Step 2: create the settings file
+
+This copies `.env.example` to `.env` and fills in random passwords and access keys. Do it once: a second
+run would replace passwords that the database already uses.
+
+**Windows (PowerShell):**
 
 ```powershell
-docker compose --profile traffic up -d --build
-docker compose --profile traffic stop traffic
+Copy-Item .env.example .env
+$text = [IO.File]::ReadAllText("$PWD\.env")
+foreach ($name in "ADMIN_PASSWORD", "MONITOR_PASSWORD", "CHANGE_PASSWORD", "APP_PASSWORD", "AGENT_PASSWORD",
+                  "REPLICATION_PASSWORD", "GRAFANA_PASSWORD", "VIEWER_API_KEY", "APPROVER_API_KEY") {
+    $bytes = New-Object byte[] 24
+    [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+    $text = $text -replace "(?m)^$name=\r?$", ("$name=" + -join ($bytes | ForEach-Object { $_.ToString("x2") }))
+}
+[IO.File]::WriteAllText("$PWD\.env", $text)
 ```
 
-The first line starts it, the second stops it. The first long lock comes after about 20 seconds.
-Choose `warehouse` and open **Databases**: **Locks now** shows who waits for whom. With
-`WATCHER=on` a case opens by itself. Nothing ever ends a session. While any session waits for a lock,
-the agent looks at that first and offers no other fix.
+**macOS or Linux:**
 
-### Connect a remote database
+```bash
+cp .env.example .env
+for name in ADMIN_PASSWORD MONITOR_PASSWORD CHANGE_PASSWORD APP_PASSWORD AGENT_PASSWORD \
+            REPLICATION_PASSWORD GRAFANA_PASSWORD VIEWER_API_KEY APPROVER_API_KEY; do
+  sed -i.bak "s/^$name=\$/$name=$(openssl rand -hex 24)/" .env
+done
+rm .env.bak
+```
 
-**1. Fill in `.env`.** The name is your choice (small letters, digits, `_`); here it is `crm`. Think
-of new passwords; the next step creates the logins with them. Leave the reader password out to
-switch off **Ask your data**, and the change password for advice only.
+`.env` holds secrets. Git ignores it; never share it.
+
+### Step 3: add your AI model
+
+Open `.env` in an editor and fill in these lines, without spaces or quotes:
 
 ```text
-OTHER_DATABASES=standby,warehouse,crm
-DB_CRM_HOST=mydb.abc123.ap-northeast-1.rds.amazonaws.com
-DB_CRM_DATABASE=crm
-DB_CRM_PASSWORD=
-DB_CRM_READER_PASSWORD=
-DB_CRM_CHANGE_PASSWORD=
+GOOGLE_API_KEY=your Gemini key
+LLM_BASE_URL=the provider's address, usually ending in /v1
+LLM_MODEL=the model's name at that provider
+LLM_API_KEY=your key for that provider
 ```
 
-**2. Run one command.** It asks for that database's administrator, and saves neither the name nor
-the password. It creates the logins, changes no data, and says in plain words what was not allowed:
+The model must support tool calling.
 
-```powershell
-docker compose run --rm --build connect crm
+**Offline trial without any key:** set `LLM_PROVIDER=fake` instead. A simple stand-in answers with
+"Offline answer." Everything else is real, so you can try the approval and the measurement. It
+handles only a few questions, such as the one in [Your first case](#your-first-case).
+
+### Step 4: create the database
+
+The first build downloads images and takes some minutes.
+
+```shell
+docker compose up -d --build --wait db
+docker compose exec db bash /opt/setup/setup.sh
 ```
 
-**3. Open the Databases page and press "Check again".** The new database starts in Watch mode. Run
-the command again when new tables were added.
+It ends with `Database ready`: 50,000 made-up customers and 1,000,000 orders.
+**`setup.sh` erases all data, so run it only the first time** or to start over.
 
-The agent fixes four kinds of problems (the table above). For locks, storage, latency and connections
-it only advises.
+### Step 5: start the app
 
-**Amazon RDS**
+```shell
+docker compose up -d --build
+docker compose exec api python -m app.rag ingest
+docker compose exec api python -m app.benchmark
+```
 
-- **Recommended:** run QueryMind on its EC2 server in the same VPC as the database. In the database's
-  security group, allow port 5432 only from the security group of that server.
-- **From a laptop:** the database must be publicly accessible. Allow port 5432 only from your own IP
-  address, never from `0.0.0.0/0`.
-- **Parameter group:** Amazon's default one can't be edited, so make your own for these two. Add
-  `pg_stat_statements` to `shared_preload_libraries` if it is not there (needs a restart); without it
-  slow queries can't be found. Set `track_io_timing` to 1 (no restart); without it there is no latency.
-- **Certificate:** Amazon's certificates are already in the images and are used by themselves.
-- **Indexes:** the command asks before it gives the right to create them. If the tables belong to the
-  administrator, that right is not given, and the agent only tells you the command.
-- **Disk numbers (optional):** free storage and disk latency come from CloudWatch. Make an access key
-  that may only do `cloudwatch:GetMetricData` and set `CLOUDWATCH_ACCESS_KEY` and
-  `CLOUDWATCH_SECRET_KEY` in `.env`. Without it they are shown as unavailable.
+The second line loads the runbooks and prints `ingested 9 chunks`. The third runs a slow query, so that
+the agent has something to find.
 
-**If it does not connect**, the page and the command say which kind of problem it is: address not
-found, no answer (firewall), wrong password, certificate, or missing extension.
+### Step 6: sign in
 
-**More settings**
+Open **http://localhost:8501**. The access key is the value of `APPROVER_API_KEY` in `.env`.
 
-- `DB_CRM_PORT` (5432), and `DB_CRM_USER`, `DB_CRM_READER_USER` and `DB_CRM_CHANGE_USER` if you made
-  logins with other names yourself.
-- **Rights for fixes:** on PostgreSQL 17 the change login may clean up and refresh, but cannot read,
-  change or delete a row. Creating indexes needs the rights of the tables' **owner**, who can also change
-  and delete rows: the protection is that the app only runs its four fixed statements. Before version
-  17 every fix needs this.
-- **Encryption:** the connection must be encrypted and the server must prove its identity
-  (`verify-full`). For a server with its own certificate authority, put that file in a `certs` folder in
-  this project, set `DB_CRM_SSLROOTCERT=/app/certs/FILE.pem` and rebuild with
-  `docker compose up -d --build api`. The command of step 2 can't read that file; run
-  [db/other_database.sql](db/other_database.sql) by hand there. `DB_CRM_SSLMODE=disable` is only for a
-  database on this computer.
-- **A database on this computer, outside Docker:** the host is `host.docker.internal`, not
-  `localhost`.
-- **Direct address:** use the database itself, not a connection pooler. The app sets read-only
-  mode and time limits for each session, which a pooler can drop.
-- **Privacy:** the names of tables, columns, databases and logins, index definitions and query
-  text without its values go to the AI model, and so do questions about the data. Use made-up data,
-  or get written permission first.
+| Key | May do |
+| --- | --- |
+| `APPROVER_API_KEY` | Everything: approve fixes, use the demo buttons, change modes, delete cases |
+| `VIEWER_API_KEY` | Look, open and stop cases, ask about the data |
 
-## Scorecard
+Refreshing the page signs you out, because the key is never saved.
 
-Ten planted problems, each asked three times with the real model. It changes the database,
-so run it only in a throwaway copy, then delete the copy:
+### Stop, start and remove
 
-```powershell
+```shell
+docker compose stop       # stop, keep the data
+docker compose up -d      # start again
+docker compose --profile "*" down -v    # remove everything, including the data
+```
+
+After you change `.env`, run `docker compose up -d`. A plain restart does not read it again.
+
+## Your first case
+
+1. On **Case**, type `Finding a customer's orders is slow` and press **Investigate**.
+2. Watch the steps. Blue-green ones were chosen by the AI model, purple ones are checks done by code.
+3. Read the suggested fix: the exact SQL, the risk, how to undo it and the time left (10 minutes).
+4. Press **Approve and measure**. The app creates the index and times the same query again.
+
+![The finished case: 19.6 ms before and 0.2 ms after, with the same results](docs/images/case-fixed.png)
+
+*The result, with every tool call listed below it. The query is timed 15 times before and after.*
+
+To try again, open **Demo** and press **Reset**. It removes the index and runs the slow query again.
+
+> The pictures come from a fresh install with the offline trial model, so the answer reads
+> "Offline answer." A real model writes a short explanation there.
+
+## The pages
+
+### Case
+
+Describe a problem and read the answer first, the details below. **Show evidence** opens the query plan,
+statistics, blockers and runbooks. If you have the slow query itself, open **Paste the slow query**; it
+needs real values. **Stop** ends an investigation, but never a fix that is already running. If a fix did
+not help enough, the agent looks once more in a follow-up case. A deleted case leaves the list, but its
+audit lines stay.
+
+### Ask your data
+
+![Ask your data: a SELECT and its result table](docs/images/ask-your-data.png)
+
+*A `SELECT` runs as typed, read-only. A question in plain English is turned into a checked `SELECT`.*
+
+The page shows how it understood a question, and the SQL. It can join two linked tables, filter, count, add up and
+sort. It can't do totals per month or percentages, and says so. Write dates as `2026-12-31` and put names
+in quotes: quoted text, numbers and emails are hidden from the model. Requests to change data are refused.
+
+### Databases
+
+![Databases: one session waiting for a lock, and the state of shopdb](docs/images/databases.png)
+
+*Who waits for whom right now, which databases are connected, and what the agent may do on each.*
+
+Below that are health numbers, measured every minute: connections, time to connect, read and write
+latency, and standby lag. A number that can't be measured says "Unavailable" and why.
+
+### Demo
+
+![Demo: buttons to make a lock, make a query slow and start again](docs/images/demo.png)
+
+*Make something go wrong on purpose, then ask about it on the Case page. Approver only.*
+
+### Audit
+
+![Audit: model calls, cases by status and the time of each tool](docs/images/audit.png)
+
+*What the app did, how long each tool took, and the tokens and estimated cost.* **Activity** lists who
+did what.
+
+The same actions are available as an API, described at **http://localhost:8000/docs**.
+
+## Settings
+
+All settings are in `.env`. An empty line means the default.
+
+| Setting | Meaning |
+| --- | --- |
+| `ADMIN_PASSWORD` | PostgreSQL administrator, for setup only. The app never gets it |
+| `MONITOR_PASSWORD`, `CHANGE_PASSWORD`, `APP_PASSWORD`, `AGENT_PASSWORD` | The app's own database logins, each with few rights |
+| `REPLICATION_PASSWORD` | Login of the standby copy |
+| `GRAFANA_PASSWORD` | Grafana's `admin` user |
+| `VIEWER_API_KEY`, `APPROVER_API_KEY` | Keys for signing in to the web page and the API |
+| `LLM_PROVIDER` | `custom` (default) or `fake` (offline) |
+| `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY` | Your chat model |
+| `GOOGLE_API_KEY`, `EMBEDDING_MODEL`, `EMBEDDING_DIM` | Runbook search. After changing the model, load the runbooks again (step 5) |
+| `WATCHER` | `on`: open cases automatically. Default `off` |
+| `OTHER_DATABASES`, `DB_<NAME>_...` | [More databases](#connect-another-database) |
+| `CLOUDWATCH_ACCESS_KEY`, `CLOUDWATCH_SECRET_KEY` | Optional disk numbers of Amazon RDS |
+| `UI_BIND` | Where the web page listens. Default `127.0.0.1:8501`, this computer only |
+
+The database keeps the passwords it was created with. To change one later, start over with
+`docker compose --profile "*" down -v` and steps 4 and 5; this erases all data.
+
+## Optional parts
+
+### Standby copy
+
+A second PostgreSQL server keeps a live, read-only copy, so replication lag can be measured. The app never
+switches to it, and a copy is not a backup.
+
+```shell
+docker compose --profile standby up -d --build
+docker compose --profile standby stop standby
+```
+
+The first line starts it, the second stops it. **Stop it before running the tests.** To see real lag, pause
+it, press **Reset** on the Demo page, look at **Databases**, then resume:
+
+```shell
+docker compose --profile standby exec standby psql -U postgres -c "SELECT pg_wal_replay_pause()"
+docker compose --profile standby exec standby psql -U postgres -c "SELECT pg_wal_replay_resume()"
+```
+
+### Monitoring with Grafana
+
+```shell
+docker compose --profile monitoring up -d --build
+```
+
+Open **http://localhost:3000** and sign in as `admin` with `GRAFANA_PASSWORD`.
+
+![Grafana: connections and locks of the database, with one session waiting](docs/images/grafana.png)
+
+*Press Lock on the Demo page, and "Waiting on a lock" turns red. It watches the local server only.*
+
+To stop it: `docker compose --profile monitoring stop grafana prometheus exporter`
+
+### Watcher
+
+With `WATCHER=on` the app looks for slow queries, waiting sessions and unhealthy numbers by itself and
+opens a case, at most 6 an hour for each database. **Every case is a paid model call.** Then run
+`docker compose up -d api`. A database in Auto mode is always watched.
+
+### Backup drill
+
+Backs up `shopdb`, restores it under another name, compares the row counts and removes the copy:
+
+```shell
+docker compose exec db bash /opt/setup/backup_drill.sh
+```
+
+### Scorecard
+
+Asks the real model ten planted problems, three times each. It changes the database, so it runs in a
+throwaway copy that the last line deletes:
+
+```shell
 docker compose -p qmscore up -d --build --wait db
 docker compose -p qmscore exec db bash /opt/setup/setup.sh
 docker compose -p qmscore exec db psql -U postgres -d shopdb -c "ALTER TABLE orders SET (autovacuum_enabled = false)"
@@ -276,171 +336,319 @@ docker compose -p qmscore run --rm --build -e SCORECARD_OK=yes api python -m app
 docker compose -p qmscore down -v
 ```
 
-## Standby (optional)
+## Connect another database
 
-A second PostgreSQL server that keeps a read-only copy of the first, so replication lag can
-be measured. There is **no failover**: the app never switches to it. A copy is not a backup,
-because a mistake is copied too.
+The agent can also look after other PostgreSQL databases (14 or newer; 16 or newer to test index ideas).
+**Use made-up data or get written permission first:** table and column names and query text without its
+values go to the AI model.
 
-```powershell
-docker compose --profile standby up -d --build
-docker compose --profile standby stop standby
+**1. Add it to `.env`.** The name is your choice (small letters, digits, `_`); here `crm`. Invent new passwords:
+step 2 creates the logins with them. Without the reader password there is no **Ask your data**;
+without the change password the agent only advises.
+
+```text
+OTHER_DATABASES=standby,crm
+DB_CRM_HOST=mydb.abc123.ap-northeast-1.rds.amazonaws.com
+DB_CRM_DATABASE=crm
+DB_CRM_PASSWORD=
+DB_CRM_READER_PASSWORD=
+DB_CRM_CHANGE_PASSWORD=
 ```
 
-The first line starts it and the second stops it. Without it, replication is `unavailable`.
-**Stop it before running the tests.**
+**2. Create the logins.** It asks for that database's administrator, saves neither the name nor the
+password, changes no data and says what was not allowed:
 
-A database set up before the standby existed needs `REPLICATION_PASSWORD` in `.env` and then
-its login once (erases nothing):
-
-```powershell
-docker compose up -d --build
-docker compose exec db bash /opt/setup/replication.sh
+```shell
+docker compose run --rm --build connect crm
 ```
 
-To see real lag, pause the standby, change something (Reset on the web page), investigate,
-then resume:
+**3. On the Databases page press "Check again".** An approver then chooses what the agent may do there:
+
+| Mode | What happens |
+| --- | --- |
+| **Watch** (the start) | It finds problems and advises |
+| **Ask** | It prepares a fix and waits for Approve |
+| **Auto** | It fixes without asking, within the kinds of fixes, daily limit and end date you set |
+
+**Stop Auto now** ends every Auto permission at once, and a fix that does not help switches Auto off.
+The lab database `shopdb` always asks. **Allow test queries** lets a case time its own `SELECT` there.
+
+<details>
+<summary><b>Firewalls, Amazon RDS, certificates and more settings</b></summary>
+
+- **Firewall:** allow port 5432 only from the server that runs QueryMind, or from your own IP address. Never
+  from `0.0.0.0/0`.
+- **Amazon RDS needs its own parameter group:** `pg_stat_statements` in `shared_preload_libraries` (restart
+  needed) to find slow queries, and `track_io_timing` = 1 for latency. Amazon's certificates are
+  already in the images.
+- **Indexes:** the command asks before it gives the right to create them. That right is the table owner's, who
+  can also change and delete rows; the app itself runs only its four fixed statements. If the tables belong
+  to the administrator, the right is not given and the agent only advises.
+- **CloudWatch (optional):** a key that may only do `cloudwatch:GetMetricData` adds free storage and disk
+  latency.
+- **Encryption** is required, and the server must prove its identity (`verify-full`). For your own certificate
+  authority, put the file in a `certs` folder, set `DB_CRM_SSLROOTCERT=/app/certs/FILE.pem`, rebuild the
+  API, and run [db/other_database.sql](db/other_database.sql) by hand instead of step 2.
+  `DB_CRM_SSLMODE=disable` is only for a database on this computer.
+- **A database on this computer, outside Docker:** the host is `host.docker.internal`.
+- **Use the direct address**, not a connection pooler, which can drop the read-only mode.
+- **Other names:** `DB_CRM_PORT`, `DB_CRM_USER`, `DB_CRM_READER_USER`, `DB_CRM_CHANGE_USER`.
+- Run step 2 again when new tables were added.
+
+</details>
+
+## Deploy to AWS
+
+This builds the system in the [diagram](#architecture). **It costs money while it exists:** roughly US$45 to
+50 a month for the server and US$25 for the database (estimates; check the AWS pricing pages).
+
+First finish [Run it on your computer](#run-it-on-your-computer): the scripts reuse your `.env`. They are
+PowerShell scripts. On macOS or Linux, install PowerShell 7 and use `pwsh -File` in place of
+`powershell -ExecutionPolicy Bypass -File`.
+
+### 1. Tools and sign-in
+
+Install the [AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) and
+[Terraform](https://developer.hashicorp.com/terraform/install) 1.10 or newer. Your AWS user must be allowed
+to manage EC2, RDS, CloudFront, S3, IAM roles, Systems Manager and Secrets Manager.
 
 ```powershell
-docker compose --profile standby exec standby psql -U postgres -c "SELECT pg_wal_replay_pause()"
-docker compose --profile standby exec standby psql -U postgres -c "SELECT pg_wal_replay_resume()"
+aws configure --profile querymind
 ```
 
-If the standby cannot catch up (it was off for long, or the `db` volume was deleted and
-created again), delete its copy and start it again:
+Use the region `ap-northeast-1`. If your company uses a sign-in portal, use
+`aws configure sso --profile querymind`. In every new terminal, set these two:
 
 ```powershell
-docker compose --profile standby rm -sf standby
-docker volume rm querymind_standbydata
-docker compose --profile standby up -d
+$env:AWS_PROFILE = "querymind"
+$env:AWS_REGION = "ap-northeast-1"
 ```
 
-## Backup drill
+`aws sts get-caller-identity` must now show your account.
 
-Backs up `shopdb`, restores it into `shopdb_restore`, compares the row counts, prints the
-time taken and removes only `shopdb_restore`.
+### 2. A bucket for Terraform's state
+
+Bucket names are unique worldwide, so replace `YOURNAME`:
 
 ```powershell
-docker compose up -d --build db
-docker compose exec db bash /opt/setup/backup_drill.sh
+$bucket = "querymind-tfstate-YOURNAME"
+aws s3api create-bucket --bucket $bucket --create-bucket-configuration LocationConstraint=ap-northeast-1
+aws s3api put-bucket-versioning --bucket $bucket --versioning-configuration Status=Enabled
+terraform -chdir=infra init "-backend-config=bucket=$bucket"
 ```
 
-It stops if `shopdb_restore` already exists. The backup file is deleted afterwards, so this
-is a test of restoring, not a kept backup.
+### 3. Your network
 
-## Monitoring (optional)
-
-Grafana shows connections and lock waits, using Prometheus and postgres-exporter. Add
-`GRAFANA_PASSWORD=` with a password of your own to `.env`, then:
+The default network of the account works. Find it, one of its subnets, and your own internet address:
 
 ```powershell
-docker compose --profile monitoring up -d --build
+aws ec2 describe-vpcs --filters Name=is-default,Values=true --query "Vpcs[].VpcId" --output text
+aws ec2 describe-subnets --filters Name=default-for-az,Values=true --query "Subnets[].[SubnetId,AvailabilityZone]" --output text
+(Invoke-RestMethod https://checkip.amazonaws.com).Trim()
 ```
 
-Open `http://localhost:3000` and sign in as `admin` with that password. Press **Lock** on the
-web page to see a waiting session appear. To stop it:
-
-```powershell
-docker compose --profile monitoring stop grafana prometheus exporter
-```
-
-## AWS
-
-`terraform apply` creates everything in [infra](infra): one EC2 server in `ap-northeast-1`, reached
-only through CloudFront, **and the warehouse database on Amazon RDS** (above). **Both cost money while
-they exist.** Sign in first (`aws configure sso`
-or `aws configure`, with `--profile querymind`), and in every new terminal:
-
-```powershell
-$env:AWS_PROFILE="querymind"
-$env:AWS_REGION="ap-northeast-1"
-```
-
-Once, create a private bucket for Terraform's memory file (bucket names are unique
-worldwide; put yours in `main.tf`):
-
-```powershell
-aws s3api create-bucket --bucket querymind-tfstate-YOURNAME --create-bucket-configuration LocationConstraint=ap-northeast-1
-aws s3api put-bucket-versioning --bucket querymind-tfstate-YOURNAME --versioning-configuration Status=Enabled
-```
-
-Create `infra/terraform.tfvars` (not committed) with a public subnet and its network:
+Put them in a new file, `infra/terraform.tfvars`. Git ignores it.
 
 ```text
 vpc_id    = "vpc-xxxxxxxx"
 subnet_id = "subnet-xxxxxxxx"
+my_ip     = "203.0.113.10"
 ```
 
-If a colleague uses the same account, also set `name = "querymind-yourname"` there and use
-your own bucket. Without permission to create IAM roles, set `existing_instance_profile`.
+Only `my_ip` may reach the database and SSH from outside. Another network needs a public subnet,
+subnets in at least two zones, and DNS hostnames switched on. If you may not create IAM roles, also
+set `existing_instance_profile`.
+
+### 4. Create everything
 
 ```powershell
-terraform -chdir=infra init
 terraform -chdir=infra plan
 terraform -chdir=infra apply
 ```
 
-**Put the app on the server.** Once, on your computer: this makes `.env.aws` with new passwords and
-access keys for the server, and stores it encrypted in AWS. Run it again after you edit `.env.aws`.
+Read the plan, then type `yes`. It takes several minutes and prints `url`, the web address, and
+`instance_id`.
+
+### 5. Fill the RDS database
+
+This creates 600,000 made-up products and the logins, and connects the database to the app on your computer.
+The administrator's password is read from AWS Secrets Manager and never saved.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File db\aws-warehouse.ps1
+```
+
+On the **Databases** page of your local app, `warehouse` now says "Connected".
+
+### 6. Send the settings to the server
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File deploy\settings.ps1
 ```
 
-Then in the AWS console open **EC2**, the instance, **Connect**, **Session Manager**, and run:
+The first run creates `.env.aws` from your `.env`, with **new** passwords and access keys for the server, and stores
+it encrypted in AWS. Later, edit `.env.aws` and run it again. **The server must be able to reach
+`LLM_BASE_URL`**; an address that works only on your computer or network does not work there.
+
+### 7. Start the app on the server
+
+In the AWS console open **EC2**, **Instances**, `querymind`, **Connect**, **Session Manager**, **Connect**. Then:
 
 ```bash
+sudo cloud-init status --wait
 sudo git clone https://github.com/Sourendu05/QueryMind.git /opt/querymind
 sudo bash /opt/querymind/deploy/deploy.sh
 ```
 
-For every later update, push to GitHub and run only the second line. It keeps the data. Open the
-`url` that Terraform printed, and sign in with a key from `.env.aws`.
+The script builds the images, creates the data the first time, and lists the running containers. Open the
+`url` from step 4 and sign in with a key from `.env.aws`.
 
-Stop the server when you are not using it (its disk and IP address are still charged):
+### Update, stop and remove
+
+**Update:** push to GitHub, then run `sudo bash /opt/querymind/deploy/deploy.sh` on the server. It also
+reads the settings again and keeps the data.
+
+**Pause to save money** (disks and the fixed address still cost a little):
 
 ```powershell
 aws ec2 stop-instances --instance-ids YOUR-INSTANCE-ID
-aws ec2 start-instances --instance-ids YOUR-INSTANCE-ID
+aws rds stop-db-instance --db-instance-identifier querymind-warehouse
 ```
 
-HTTPS ends at CloudFront: it reaches the server over plain HTTP, so keep the data made up.
+Start them again with `start-instances` and `start-db-instance`. AWS starts a stopped database by itself
+after 7 days.
 
-After the project is assessed, remove everything with `terraform -chdir=infra destroy`, then
-delete the state bucket and any `/querymind/` parameters in the AWS console.
-
-## Test
+**Remove everything:** `terraform -chdir=infra destroy`. Then delete the bucket and the parameter
+`/querymind/env` in the AWS console. To remove only the database, keep the quotes, and note that the next
+plain `apply` creates it again:
 
 ```powershell
+terraform -chdir=infra destroy "-target=aws_db_instance.warehouse"
+```
+
+### Show real problems on the RDS database
+
+Set `warehouse` to **Ask** or **Auto** and plant a problem. `stale`, `dead` and `slow` make old statistics, dead rows
+and a missing index; `traffic 300` runs the slow query for 300 seconds; `clean` restores the settings.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File db\aws-warehouse.ps1 slow
+powershell -ExecutionPolicy Bypass -File db\aws-warehouse.ps1 traffic 300
+```
+
+A small program can also behave like a real warehouse application, and now and then keep a
+transaction open for 40 to 60 seconds so that others wait. Watch **Locks now** on the Databases page:
+
+```shell
+docker compose --profile traffic up -d --build
+docker compose --profile traffic stop traffic
+```
+
+<details>
+<summary><b>SSH and the server's Grafana (optional)</b></summary>
+
+Session Manager needs no key. For SSH, create a key on your computer:
+
+```powershell
+ssh-keygen -t ed25519 -f "$HOME\.ssh\querymind.pem"
+Get-Content "$HOME\.ssh\querymind.pem.pub"
+```
+
+In Session Manager, add the printed line and move SSH to port 2222. Some networks send port 22 out through a
+shared address, which the firewall would refuse:
+
+```bash
+echo 'PASTE THE PRINTED LINE' | sudo tee -a /home/ubuntu/.ssh/authorized_keys
+echo 'Port 2222' | sudo tee /etc/ssh/sshd_config.d/port.conf
+sudo systemctl daemon-reload
+sudo systemctl restart ssh.socket
+```
+
+This signs in, and shows the server's Grafana at `http://localhost:3001` while it stays open:
+
+```powershell
+ssh -i "$HOME\.ssh\querymind.pem" -p 2222 -L 3001:localhost:3000 ubuntu@SERVER-ADDRESS
+```
+
+`SERVER-ADDRESS` is the instance's public IPv4 address in the EC2 console. When your own address changes, put the new one in `my_ip` and run
+`terraform -chdir=infra apply`.
+
+</details>
+
+**Two people in one AWS account:** use your own bucket, set `name = "querymind-yourname"` in
+`terraform.tfvars`, and replace `/querymind/env` with `/querymind-yourname/env` in both files in
+[deploy](deploy).
+
+## Tests
+
+They use the offline model, so they cost nothing. They share the lab database: the index is removed and the
+query statistics are cleared. Stop the standby first.
+
+```shell
 docker compose run --rm --build test-connect
 docker compose run --rm --build tests
 ```
 
-The first line tests the scripts that connect a remote database and fill the warehouse, on a server
-of its own. The second uses an offline fake model and keeps its records in `agentdb_test`, but it
-shares the real `shopdb`: each run removes the demo index, clears the query statistics and ends a
-running lock demo.
+The browser tests click through the real page. Run them after the others; the first run downloads a large image:
 
-The browser tests click through the real page in Chromium, against a second API with the
-offline model and made-up keys. Run them after the tests above, not at the same time. The
-first run downloads a large image. The last line removes that second API again:
-
-```powershell
+```shell
 docker compose --profile test up -d --build test-ui
 docker compose run --rm --build browser-tests
 docker compose --profile test rm -sf test-ui test-api
 ```
 
-## Limits
+GitHub runs all of them, and checks the Terraform files, on every push. Steps for testing by hand are in
+[docs/TEST_CASES.md](docs/TEST_CASES.md).
 
-- One shared approver key, so the audit shows "approver", not a person. The access keys are the only
-  protection of the page and the API, so use long random ones on a server.
-- At most 10 new cases and 10 questions about the data per minute.
-- **Ask your data** shows at most 100 rows and about 1 MB. One gigantic value can still make the
-  API container restart, because its memory is limited to 512 MB.
-- The Activity list searches only the lines it has loaded, at most the newest 500.
-- The token and cost figures count the agent's calls and the questions, not runbook search.
-- The model can be wrong. Read the test query and "Understood as" before you trust an answer.
+## Troubleshooting
 
-What the agent can't find, prove or fix is listed in
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#known-limitations).
+First look at the containers and the API's log:
+
+```shell
+docker compose ps
+docker compose logs api --tail 50
+```
+
+| What you see | What to do |
+| --- | --- |
+| `failed to connect to the docker API` | Docker is not running. Start it and wait until it is ready |
+| `port is already allocated` | Another program uses 8501, 8000 or 3000. Stop it, or change `UI_BIND` for 8501 |
+| `db` keeps restarting | `ADMIN_PASSWORD` is empty in `.env` |
+| Database logins fail | `.env` changed after the database was made. Start over: `docker compose --profile "*" down -v`, then steps 4 and 5 |
+| "That access key was not accepted" | Copy the value after `APPROVER_API_KEY=`, without spaces. On AWS use `.env.aws` |
+| "The AI model gave no usable answer" | Check `LLM_BASE_URL`, `LLM_MODEL` and `LLM_API_KEY`. On AWS the provider's firewall must let the server in |
+| `C:/Program Files/Git/opt/...: No such file` | Git Bash on Windows changes paths. Use PowerShell, or run `export MSYS_NO_PATHCONV=1` first |
+| Error 429 | Your provider's limit, or the app's own: 10 new cases and 10 questions a minute |
+| Runbooks were not loaded | Check `GOOGLE_API_KEY`, then run `docker compose exec api python -m app.rag ingest` |
+| The agent finds no slow query | Press **Reset** on the Demo page and ask again |
+| `warehouse` does not answer | Your internet address changed: update `my_ip` and run `terraform apply` |
+| The standby does not catch up | `docker compose --profile standby rm -sf standby`, `docker volume rm querymind_standbydata`, start it again |
+| Error 504 on the AWS address | The app is not running on the server yet: run `deploy.sh` |
+
+## Safety and limits
+
+- **The AI model can only read.** Code checks every table and column name and builds all SQL.
+- **An approval** covers one exact statement, lasts 10 minutes, works once, and is checked again before running.
+- **The app never** drops, deletes or changes rows, never ends a session, and never undoes a fix by itself.
+- **Every action is in the audit log.** Audit lines are never deleted.
+- **There is one shared key per role,** so the audit shows "Approver", not a name. The keys are the only
+  protection of the page: use long random ones.
+- **On AWS, HTTPS ends at CloudFront,** and plain HTTP goes on to the server. Keep the data made up.
+- **Ask your data** shows at most 100 rows.
+- **The model can be wrong.** Read the SQL and "Understood as" before you trust an answer.
+
+What it can't find or prove: [known limitations](docs/ARCHITECTURE.md#known-limitations).
+
+## Project folders
+
+| Folder | Contents |
+| --- | --- |
+| [app](app) | The API, the agent, its tools and the safety rules (`policy.py`) |
+| [ui](ui) | The web page and its browser tests |
+| [db](db) | Database setup, the standby, and scripts that connect other databases |
+| [runbooks](runbooks) | Nine short procedures the agent can quote |
+| [infra](infra) | Terraform for AWS |
+| [deploy](deploy) | Settings and deployment scripts for the server |
+| [monitoring](monitoring) | Prometheus and Grafana |
+| [tests](tests) | Python tests |
+| [docs](docs) | [Architecture](docs/ARCHITECTURE.md), [test cases](docs/TEST_CASES.md), [API contract](docs/openapi.json) and [test evidence](docs/evidence) |

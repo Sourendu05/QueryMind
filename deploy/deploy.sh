@@ -9,7 +9,9 @@ main() {  # read completely before it runs, because "git pull" can replace this 
   git pull --ff-only
   umask 077  # only root may read the settings
   aws ssm get-parameter --name /querymind/env --with-decryption --query Parameter.Value \
-    --output text --region "${AWS_REGION:-ap-northeast-1}" > .env.new
+    --output text --region "${AWS_REGION:-ap-northeast-1}" | cat > .env.new
+  # "| cat" is needed: the snap version of aws writes nothing straight into a file here.
+  [ "$(wc -c < .env.new)" -gt 1 ] || { echo "The settings from AWS are empty."; exit 1; }
   mv .env.new .env  # only after it worked, so a failure keeps the old settings
   umask 022
 

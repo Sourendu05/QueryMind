@@ -10,7 +10,7 @@ if (-not $env:AWS_REGION) { $env:AWS_REGION = "ap-northeast-1" }
 $new = "ADMIN_PASSWORD", "MONITOR_PASSWORD", "CHANGE_PASSWORD", "AGENT_PASSWORD",
        "REPLICATION_PASSWORD", "GRAFANA_PASSWORD", "VIEWER_API_KEY", "APPROVER_API_KEY"
 # APP_PASSWORD stays the same: the warehouse database already knows it.
-$fixed = @{ UI_BIND = "0.0.0.0:80"; WATCHER = "off"; COMPOSE_PROFILES = "standby" }
+$fixed = @{ UI_BIND = "0.0.0.0:80"; WATCHER = "off"; COMPOSE_PROFILES = "standby,monitoring" }
 
 if (-not (Test-Path .env.aws)) {
     $random = [Security.Cryptography.RandomNumberGenerator]::Create()

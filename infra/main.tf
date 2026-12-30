@@ -38,7 +38,7 @@ data "aws_ec2_managed_prefix_list" "cloudfront" {
 data "aws_cloudfront_cache_policy" "off" { name = "Managed-CachingDisabled" }
 data "aws_cloudfront_origin_request_policy" "all" { name = "Managed-AllViewer" }
 
-# Only CloudFront may reach port 80. There is no SSH: use Session Manager.
+# Only CloudFront may reach port 80, and only your own address (my_ip) may use SSH.
 resource "aws_security_group" "app" {
   name   = var.name
   vpc_id = var.vpc_id
@@ -47,6 +47,15 @@ resource "aws_security_group" "app" {
     to_port         = 80
     protocol        = "tcp"
     prefix_list_ids = [data.aws_ec2_managed_prefix_list.cloudfront.id]
+  }
+  dynamic "ingress" {
+    for_each = var.my_ip == "" ? [] : [1]
+    content {
+      from_port   = 2222 # not 22: some networks send port 22 out through a shared address
+      to_port     = 2222
+      protocol    = "tcp"
+      cidr_blocks = ["${var.my_ip}/32"]
+    }
   }
   egress {
     from_port   = 0

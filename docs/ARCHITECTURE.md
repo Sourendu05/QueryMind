@@ -1,5 +1,8 @@
 # QueryMind architecture
 
+The AWS deployment is drawn in [images/aws-architecture.png](images/aws-architecture.png). This page explains
+how the application works inside.
+
 ## The picture
 
 ```mermaid
