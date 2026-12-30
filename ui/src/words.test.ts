@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { Case } from "./types.ts";
-import { ago, clock, headline, isBusy, shortStatus, statusOf, when } from "./words.ts";
+import { ago, amount, clock, headline, isBusy, shortStatus, statusOf, when } from "./words.ts";
 
 const NOW = Date.parse("2026-01-01T12:00:00Z");
 const index = { action: "create_index", table: "orders", columns: ["customer_id"], cost_before: 13910, cost_after: 84 };
@@ -32,6 +32,8 @@ test("each result gets its own headline", () => {
     [{ proposal: { action: "vacuum", table: "stock" }, status: "completed",
        execution: { executed: true, passed: true, before: { dead_rows: 4000 }, after: { dead_rows: 0 } } },
       "Fixed: stock went from 4,000 to 0 dead rows"],
+    [{ status: "completed", diagnosis: { diagnosis: "lock_wait" }, lock_seen: { rows: [{ waiter_pid: 7, blocker_pid: 5 }] } },
+     "Session 7 had to wait for session 5. That lock has ended"],
     [{ status: "completed", diagnosis: { diagnosis: "lock_wait" }, blockers: [{ waiter_pid: 7, blocker_pid: 5 }] },
       "Session 7 is stuck waiting for session 5"],
     [{}, "The agent could not find the cause"],
@@ -72,4 +74,13 @@ test("times are short, and in UTC", () => {
 
 test("the time left never goes below zero", () => {
   assert.deepEqual([clock(485_000), clock(59_100), clock(-5)], ["8:05", "1:00", "0:00"]);
+});
+
+test("a health number is shown with its unit, and the headline names the limit", () => {
+  const show = (name: string, unit: string, value: number) => amount({ name, unit, value });
+  assert.equal(show("storage_free", "bytes", 1.5 * 1024 ** 3), "1.5 GB free");
+  assert.equal(show("replica_lag_bytes", "bytes", 0), "0 bytes behind");
+  assert.equal(show("read_latency", "ms", 0.123), "0.12 ms");
+  assert.equal(show("write_latency", "ms", 0.00213), "0.0021 ms"); // never rounded to 0
+  assert.equal(show("connections_percent", "percent", 12), "12%");
 });

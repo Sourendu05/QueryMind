@@ -22,10 +22,10 @@ from psycopg import errors
 from psycopg.rows import dict_row
 from pydantic import BaseModel
 
-from app import indexes, rag, running, testquery
+from app import health, indexes, rag, running, testquery
 from app.ask import CannotRun, read_schema
 from app.db import LAB, connect, current_database
-from app.policy import refuse_typed_sql
+from app.policy import judged, refuse_typed_sql
 from app.queries import OWN, QUERIES
 from app.redact import remove_literals
 from app.databases import PLAN_VERSION
@@ -38,7 +38,8 @@ APPLICATION_QUERIES = (
     "FROM pg_stat_statements"
     " WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())"
     " AND query ~* '^\\s*(select|with)\\y'"
-    " AND query !~* '(pg_|hypopg|demo_reset|current_setting|information_schema|to_regclass)'"
+    # \\y: at the start of a word, so a column such as jpg_url is not taken for pg_.
+    " AND query !~* '\\y(pg_|hypopg|demo_reset|current_setting|information_schema|to_regclass)'"
     " AND query !~* '^select \\$1$'"
 )
 NO_GENERIC_PLAN = "planning a stored query needs PostgreSQL 16 or newer"
@@ -348,7 +349,8 @@ def get_index_usage() -> ToolResult:
         " pg_relation_size(indexrelid) AS bytes, pg_get_indexdef(indexrelid) AS definition,"
         " (SELECT indisvalid FROM pg_index i WHERE i.indexrelid = s.indexrelid) AS valid"
         f" FROM pg_stat_user_indexes s WHERE relid IN {largest}"
-        " ORDER BY relname, indexrelname")
+        # Broken ones first: if the list is too long for the model, they are kept.
+        " ORDER BY valid, relname, indexrelname")
     for index in index_rows:
         index["definition"] = remove_literals(index["definition"])
     return ToolResult(status="ok", data={"tables": tables, "indexes": index_rows})
@@ -394,21 +396,25 @@ def get_memory_use() -> ToolResult:
 @tool
 def get_replication_status() -> ToolResult:
     """Standby lag. Without a standby there is no lag to report."""
-    # replay_lag_seconds is empty when the standby has had nothing new to apply for a
-    # while; bytes_behind is always measured. pg_basebackup is a copy still being made.
-    rows = run_select(
-        "SELECT application_name, state, sync_state,"
-        " extract(epoch FROM replay_lag)::float AS replay_lag_seconds,"
-        " pg_wal_lsn_diff(CASE WHEN pg_is_in_recovery() THEN pg_last_wal_replay_lsn()"
-        "   ELSE pg_current_wal_lsn() END, replay_lsn)::bigint AS bytes_behind"
-        " FROM pg_stat_replication WHERE application_name <> 'pg_basebackup'")
+    rows = run_select(health.STANDBYS)
     if not rows and run_select("SELECT pg_is_in_recovery() AS standby")[0]["standby"]:
         return ToolResult(status="unavailable", reason="this server is itself a standby; "
-                          "choose its primary to see how far behind it is")
+                          "get_health measures how far behind it is")
     if not rows:
         return ToolResult(status="unavailable",
                           reason="no standby is connected, so there is no lag to measure")
     return ToolResult(status="ok", data=rows)
+
+
+@tool
+def get_health() -> ToolResult:
+    """Health numbers: free disk storage, average time of one disk read and write, standby lag,
+    share of connections in use, and the time to open a new connection.
+
+    A number with status "unavailable" was not measured; its reason says why. "high" true
+    means it is past its limit, checked by code.
+    """
+    return ToolResult(status="ok", data=judged(health.read()))
 
 
 @tool
@@ -440,7 +446,8 @@ async def demo() -> None:
             await call("try_index", {"handle": handle, "table": "orders",
                                      "columns": ["customer_id"]})
         for name in ["get_connections", "find_blockers", "get_index_usage", "get_activity",
-                     "get_memory_use", "describe_tables", "get_replication_status"]:
+                     "get_memory_use", "get_health", "describe_tables",
+                     "get_replication_status"]:
             await call(name, {})
         await call("search_runbooks", {"question": "query is slow"})
 

@@ -32,6 +32,11 @@ class Settings(BaseModel):
     embedding_model: str = "gemini-embedding-2"
     embedding_dim: int = Field(768, gt=0, le=2000)
 
+    # Optional: disk numbers of Amazon RDS (app/cloudwatch.py). The names are our own, so that
+    # no Amazon library picks this key up by itself.
+    cloudwatch_access_key: SecretStr = SecretStr("")
+    cloudwatch_secret_key: SecretStr = SecretStr("")
+
     # Look for trouble every minute and open a case. Off: each case is a paid model call.
     watcher: bool = False
 
@@ -47,9 +52,13 @@ def get_settings() -> Settings:
 
 # --- other databases ---------------------------------------------------------
 # shopdb is the lab. Any other PostgreSQL database is listed in .env and only read:
-#   OTHER_DATABASES=inventory
-#   DB_INVENTORY_HOST=...   and _PORT, _DATABASE, _USER, _PASSWORD, _SSLMODE
+#   OTHER_DATABASES=crm
+#   DB_CRM_HOST=...   _DATABASE and _PASSWORD; db/connect.sh makes the logins
+#   Optional: _READER_PASSWORD, _CHANGE_PASSWORD, _PORT, _SSLMODE, _SSLROOTCERT, and
+#   _USER, _READER_USER and _CHANGE_USER for logins with other names.
 
+CERTIFICATES = "/etc/ssl/certs/ca-certificates.crt"
+RDS_CERTIFICATES = "/opt/certs/rds-global-bundle.pem"  # put there by the Dockerfile
 NAME = re.compile(r"[a-z][a-z0-9_]{0,30}")
 
 
@@ -62,7 +71,7 @@ class OtherDatabase(BaseModel):
     password: SecretStr
     # verify-full: encrypted, and the server must prove who it is.
     sslmode: Literal["disable", "require", "verify-ca", "verify-full"] = "verify-full"
-    sslrootcert: str = "/etc/ssl/certs/ca-certificates.crt"
+    sslrootcert: str = CERTIFICATES
     # A second login for the SQL box. Without it, this database has no SQL box.
     reader_user: str = ""
     reader_password: SecretStr = SecretStr("")
@@ -84,6 +93,14 @@ def get_other_databases() -> dict[str, OtherDatabase | str]:
         values = {field: os.environ[prefix + field.upper()]
                   for field in OtherDatabase.model_fields
                   if os.environ.get(prefix + field.upper())}
+        # The names that db/other_database.sql gives. A reader or change login exists only when
+        # its password is set.
+        values.setdefault("user", "querymind_monitor")
+        for role in ("reader", "change"):
+            if f"{role}_password" in values:
+                values.setdefault(f"{role}_user", f"querymind_{role}")
+        if values.get("host", "").lower().endswith(".rds.amazonaws.com"):
+            values.setdefault("sslrootcert", RDS_CERTIFICATES)
         try:
             other = OtherDatabase(**(values | {"name": name}))
             # The monitoring login sees other people's queries; the SQL box would show them.

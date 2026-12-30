@@ -4,6 +4,8 @@ import { useState } from "react";
 
 import { api } from "./api.ts";
 import { Ago } from "./App.tsx";
+import { LiveHealth } from "./Health.tsx";
+import { LocksNow } from "./Locks.tsx";
 import { Button, Details, Loading, Status, Table, useAction } from "./parts.tsx";
 import type { Database, ModeName, Role, Row } from "./types.ts";
 import type { useDatabases } from "./useDatabases.ts";
@@ -22,43 +24,45 @@ const FIXES: Record<string, string> = {
   reindex: "Rebuild a broken index",
 };
 
-export default function DatabasesPage({ role, databases, news }: {
-  role: Role; databases: ReturnType<typeof useDatabases>; news: News;
+export default function DatabasesPage({ role, chosen, databases, news }: {
+  role: Role; chosen: string; databases: ReturnType<typeof useDatabases>; news: News;
 }) {
   const { rows, checkedAt, checking, check, problem } = databases;
   const reload = async () => { news.askNow(); await check(); };
   return (
     <>
-      <div className="mt-2 flex flex-wrap items-center gap-3">
-        <h1 className="mr-auto text-2xl font-semibold">Databases</h1>
+      <div className="flex flex-wrap items-center gap-3">
+        <p className="mr-auto text-sm text-muted">Checked again every minute while this page is open.</p>
         <span className="text-sm text-muted"><Ago since={checkedAt} /></span>
         <Button busy={checking} onClick={check}>{checking ? "Checking..." : "Check again"}</Button>
       </div>
-      <p className="text-sm text-muted">Checked again every minute while this page is open.</p>
+      <LocksNow database={chosen} />
       {!rows && !problem && <Loading what="the databases" lines={5} />}
-      {rows?.map((it) => <OneDatabase key={it.name} it={it} role={role} onReload={reload} />)}
+      {rows?.map((it) => <OneDatabase key={it.name} it={it} role={role} onReload={reload} checkedAt={checkedAt} />)}
       <p className="my-4 text-sm text-muted">To add a PostgreSQL database, list it in .env. The README shows how.</p>
       <div className="border-b border-line"><Logins /></div>
     </>
   );
 }
 
-function OneDatabase({ it, role, onReload }: { it: Database; role: Role; onReload: () => Promise<void> }) {
+function OneDatabase({ it, role, onReload, checkedAt }: {
+  it: Database; role: Role; onReload: () => Promise<void>; checkedAt: number;
+}) {
   const abilities: [string, boolean | undefined][] = [
     ["Encrypted", it.encrypted], ["Finds slow queries", it.query_statistics], ["Tests index ideas", it.index_dry_run],
     ["Ask your data", it.sql_box], ["Can be changed", it.can_change],
   ];
   return (
-    <section className={`mt-5 rounded border border-l-4 border-line bg-panel p-4 ${it.connected ? "border-l-good" : "border-l-bad"}`}>
-      <div className="flex flex-wrap items-baseline gap-x-4">
+    <section className={`mt-5 rounded border border-l-4 border-line bg-panel ${it.connected ? "border-l-good" : "border-l-bad"}`}>
+      <div className="flex flex-wrap items-baseline gap-x-4 bg-tint px-4 py-2">
         <h2 className="text-lg font-semibold">{it.name}</h2>
-        <Status tone={it.connected ? "good" : "bad"}>{it.connected ? `Connected in ${it.ms} ms` : "Not connected"}</Status>
+        <Status tone={it.connected ? "good" : "bad"}>{it.connected ? "Connected" : "Not connected"}</Status>
       </div>
-      {!it.connected ? <p className="mt-1">{capital(it.problem ?? "no reason was given")}</p> : (
+      <div className="px-4 pt-2 pb-4">
+      {!it.connected ? <p>{capital(it.problem ?? "no reason was given")}</p> : (
         <>
-          <p className="mt-1 text-muted">
-            PostgreSQL {it.version?.split(" ")[0]}, {it.standby ? "standby copy" : "primary"},{" "}
-            {it.connections_used} of {it.connections_maximum} connections in use
+          <p className="text-muted">
+            PostgreSQL {it.version?.split(" ")[0]}, {it.standby ? "standby copy" : "primary"}
           </p>
           <ul className="mt-2 flex flex-wrap gap-x-6">
             {abilities.map(([name, yes]) => (
@@ -68,8 +72,10 @@ function OneDatabase({ it, role, onReload }: { it: Database; role: Role; onReloa
           {it.warnings.map((text) => <p key={text} className="mt-1 border-l-4 border-wait pl-2">{capital(text)}</p>)}
           <Mode it={it} role={role} onReload={onReload} />
           <TestQueries it={it} role={role} onReload={onReload} />
+          <LiveHealth database={it.name} checkedAt={checkedAt} />
         </>
       )}
+      </div>
     </section>
   );
 }

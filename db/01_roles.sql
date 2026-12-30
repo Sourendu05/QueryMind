@@ -1,4 +1,6 @@
 \set ON_ERROR_STOP on
+-- Otherwise the statistics would keep the text of CREATE ROLE, with the passwords in it.
+SET pg_stat_statements.track_utility = off;
 -- Start clean, so this file can be run again at any time.
 DROP DATABASE IF EXISTS shopdb WITH (FORCE);
 DROP DATABASE IF EXISTS agentdb WITH (FORCE);

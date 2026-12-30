@@ -65,3 +65,19 @@ def test_the_database_refuses_even_without_the_python_check():
     for sql in ["DROP TABLE orders", "SELECT 1; COMMIT; DROP TABLE orders"]:
         with pytest.raises(psycopg.Error):
             run_select_typed(sql)
+
+
+def test_other_sessions_and_the_time_limit_are_out_of_reach():
+    for sql in ["SELECT pg_terminate_backend(1)", 'SELECT "pg_cancel_backend"(1)',
+                "SELECT pg_catalog.set_config('statement_timeout', '0', false)",
+                'SELECT U&"\\0073et_config"(1)']:
+        assert post(sql).status_code == 403, sql
+        pasted = client.post("/cases", headers=VIEWER,
+                             json={"question": "this query is slow", "sql": sql})
+        assert pasted.status_code == 403, sql
+    assert post("SELECT 1 AS my_set_configuration").status_code == 200  # only the name itself
+
+
+def test_exactly_100_rows_are_not_called_more():
+    body = post("SELECT * FROM generate_series(1, 100)").json()
+    assert len(body["rows"]) == 100 and not body["more"]

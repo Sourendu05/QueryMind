@@ -4,6 +4,7 @@ import * as m from "motion/react-m";
 import { Component, lazy, type ReactNode, Suspense, useEffect, useState } from "react";
 
 import { api, setKey, whenSignedOut } from "./api.ts";
+import { AskData } from "./AskData.tsx";
 import { CasePage } from "./CasePage.tsx";
 import { DemoPage } from "./DemoPage.tsx";
 import { Button, Loading, Message, useAction } from "./parts.tsx";
@@ -18,7 +19,14 @@ import { ago, LAB } from "./words.ts";
 const AuditPage = lazy(() => import("./AuditPage.tsx"));
 const DatabasesPage = lazy(() => import("./DatabasesPage.tsx"));
 
-const PAGES = { case: "Case", databases: "Databases", demo: "Demo", audit: "Audit" };
+/** Each page has its own colour, in the menu, in the band at its top and in its panels. */
+const PAGES: Record<string, { menu: string; title?: string; hue: string; note: string }> = {
+  case: { menu: "Case", hue: "blue", note: "Say what is wrong. The agent looks for the cause and suggests what to do." },
+  ask: { menu: "Ask your data", hue: "violet", note: "A question in plain English, or a SELECT. This page only reads: it can't change anything." },
+  databases: { menu: "Databases", hue: "teal", note: "How each database is doing, and what the agent may do there." },
+  demo: { menu: "Demo", hue: "pink", note: "Make something go wrong on purpose in the lab, then ask about it." },
+  audit: { menu: "Audit", title: "Audit and metrics", hue: "indigo", note: "What the app did, how long it took and what it cost." },
+};
 
 /** The part of the address after "#/", so the Back button and links work. */
 function useAddress(): string[] {
@@ -73,14 +81,22 @@ function SignedIn({ role, onSignOut }: { role: Role; onSignOut: () => void }) {
   });
 
   const auto = databases.rows?.some((it) => it.mode === "auto");
+  const hasSqlBox = databases.rows?.find((it) => it.name === database)?.sql_box ?? database === LAB;
+  const { menu, title, hue, note } = PAGES[shown];
   return (
-    <>
+    <div data-hue={hue}>
       <Header role={role} shown={shown} onSignOut={onSignOut}>
         <DatabaseMenu databases={databases.rows} chosen={database} onChoose={choose} />
         {shown !== "databases" && ( // that page says it itself
-          <span className="hidden text-sm whitespace-nowrap text-bar-muted lg:inline"><Ago since={databases.checkedAt} /></span>
+          <span className="hidden text-sm whitespace-nowrap text-bar-muted xl:inline"><Ago since={databases.checkedAt} /></span>
         )}
       </Header>
+      <div className="border-b-2 border-hue bg-band">
+        <div className="mx-auto max-w-6xl px-4 py-3">
+          <h1 className="text-2xl leading-tight font-semibold">{title ?? menu}</h1>
+          <p>{note}</p>
+        </div>
+      </div>
       <main className="mx-auto max-w-6xl px-4 pt-4 pb-16">
         {news.offline && (
           <Message tone="bad">
@@ -105,17 +121,16 @@ function SignedIn({ role, onSignOut }: { role: Role; onSignOut: () => void }) {
           <Suspense fallback={<Loading what="the page" />}>
             <m.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }}>
               {shown === "case" && <CasePage role={role} database={database} caseId={detail} news={news} />}
-              {shown === "databases" && <DatabasesPage role={role} databases={databases} news={news} />}
-              {shown === "demo" && (
-                <DemoPage role={role} database={database} news={news}
-                          hasSqlBox={databases.rows?.find((it) => it.name === database)?.sql_box ?? database === LAB} />
-              )}
+              {shown === "databases" && <DatabasesPage role={role} chosen={database} databases={databases} news={news} />}
+              {shown === "ask" && (hasSqlBox ? <AskData database={database} onAsked={news.askNow} />
+                : <p className="mt-2">{database} has no login for questions about its data.</p>)}
+              {shown === "demo" && <DemoPage role={role} database={database} news={news} />}
               {shown === "audit" && <AuditPage database={database} view={detail} news={news} />}
             </m.div>
           </Suspense>
         </PageProblem>
       </main>
-    </>
+    </div>
   );
 }
 
@@ -124,27 +139,28 @@ function Header({ role, shown, onSignOut, children }: {
   role: Role; shown: string; onSignOut: () => void; children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
-  const plain = "min-h-10 text-left text-sm text-bar-muted underline hover:text-on-bar md:min-h-8";
+  const plain = "min-h-10 text-left text-sm text-bar-muted underline hover:text-on-bar lg:min-h-8";
   return (
     <header className="bg-bar text-on-bar">
       <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-5 px-4 py-2">
         <strong className="text-lg font-semibold">QueryMind</strong>
-        <div className="flex min-w-0 flex-1 items-center justify-end gap-3 md:order-2">{children}</div>
+        <div className="flex min-w-0 flex-1 items-center justify-end gap-3 lg:order-2">{children}</div>
         <button type="button" aria-expanded={open} aria-controls="menu" onClick={() => setOpen(!open)}
-                className="min-h-10 rounded border border-bar-muted px-3 text-sm md:hidden">
+                className="min-h-10 rounded border border-bar-muted px-3 text-sm lg:hidden">
           Menu
         </button>
-        <div id="menu" className={`${open ? "flex" : "hidden"} w-full flex-col pt-2 md:order-1 md:flex md:w-auto md:pt-0`}>
-          <nav aria-label="Pages" className="flex flex-col md:flex-row md:gap-x-4">
-            {Object.entries(PAGES).map(([name, title]) => (
-              <a key={name} href={`#/${name}`} aria-current={shown === name ? "page" : undefined} onClick={() => setOpen(false)}
-                 className="border-l-2 border-transparent py-2 pl-3 text-bar-muted hover:text-on-bar aria-[current]:border-on-bar aria-[current]:text-on-bar md:border-b-2 md:border-l-0 md:py-1.5 md:pl-0">
-                {title}
+        <div id="menu" className={`${open ? "flex" : "hidden"} w-full flex-col pt-2 lg:order-1 lg:flex lg:w-auto lg:pt-0`}>
+          <nav aria-label="Pages" className="flex flex-col lg:flex-row lg:gap-x-4">
+            {Object.entries(PAGES).map(([name, page]) => (
+              <a key={name} data-hue={page.hue} href={`#/${name}`} aria-current={shown === name ? "page" : undefined} onClick={() => setOpen(false)}
+                 className="flex items-center gap-1.5 border-l-4 border-transparent py-2 pl-3 whitespace-nowrap text-bar-muted hover:text-on-bar aria-[current]:border-bar-hue aria-[current]:text-on-bar lg:border-b-4 lg:border-l-0 lg:py-1 lg:pl-0">
+                <span aria-hidden="true" className="h-2.5 w-2.5 rounded-[2px] bg-bar-hue" />
+                {page.menu}
               </a>
             ))}
           </nav>
         </div>
-        <div className={`${open ? "flex" : "hidden"} w-full gap-x-6 md:order-3 md:flex md:w-auto md:gap-x-4`}>
+        <div className={`${open ? "flex" : "hidden"} w-full gap-x-6 lg:order-3 lg:flex lg:w-auto lg:gap-x-4`}>
           <ThemeButton look={plain} />
           <button type="button" onClick={onSignOut} className={plain}>Sign out ({role})</button>
         </div>

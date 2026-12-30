@@ -979,6 +979,103 @@
     "summary": "List Logins"
    }
   },
+  "/databases/{name}/health": {
+   "get": {
+    "description": "The health numbers now. Read directly, not as a tool, so this writes no audit lines.",
+    "operationId": "database_health_databases__name__health_get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "name",
+      "required": true,
+      "schema": {
+       "title": "Name",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "items": {
+          "additionalProperties": true,
+          "type": "object"
+         },
+         "title": "Response Database Health Databases  Name  Health Get",
+         "type": "array"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "APIKeyHeader": []
+     }
+    ],
+    "summary": "Database Health"
+   }
+  },
+  "/databases/{name}/locks": {
+   "get": {
+    "description": "Who waits for a lock now, on the whole server. This writes no audit lines either.",
+    "operationId": "database_locks_databases__name__locks_get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "name",
+      "required": true,
+      "schema": {
+       "title": "Name",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Database Locks Databases  Name  Locks Get",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "APIKeyHeader": []
+     }
+    ],
+    "summary": "Database Locks"
+   }
+  },
   "/databases/{name}/mode": {
    "put": {
     "description": "Watch, ask or auto. Auto is a permission given in advance, with limits.",

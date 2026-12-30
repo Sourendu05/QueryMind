@@ -16,11 +16,10 @@ export default function AuditPage({ database, view, news }: { database: string; 
   const shown = view && view in VIEWS ? view : "overview";
   return (
     <>
-      <h1 className="mt-2 text-2xl font-semibold">Audit and metrics</h1>
-      <nav aria-label="Audit views" className="mt-3 flex gap-x-5 border-b border-line">
+      <nav aria-label="Audit views" className="flex gap-x-5 border-b border-line">
         {Object.entries(VIEWS).map(([name, title]) => (
           <a key={name} href={`#/audit/${name}`} aria-current={shown === name ? "page" : undefined}
-             className="-mb-px border-b-2 border-transparent py-2 text-muted hover:text-ink aria-[current]:border-accent aria-[current]:font-medium aria-[current]:text-accent">
+             className="-mb-px border-b-2 border-transparent py-2 text-muted hover:text-ink aria-[current]:border-hue aria-[current]:font-medium aria-[current]:text-hue">
             {title}
           </a>
         ))}
@@ -60,9 +59,9 @@ function Overview({ news }: { news: News }) {
   return (
     <>
       {problem && <Message tone="bad">{problem}</Message>}
-      <dl className="mt-5 flex flex-wrap gap-x-10 gap-y-3">
+      <dl className="mt-5 flex flex-wrap gap-3">
         {facts.map(([name, value]) => (
-          <div key={name} className="border-l-4 border-accent pl-3">
+          <div key={name} className="border-l-4 border-hue bg-tint py-1.5 pr-4 pl-3">
             <dt className="text-sm text-muted">{name}</dt><dd className="font-mono text-lg">{value}</dd>
           </div>
         ))}
@@ -104,7 +103,7 @@ function Bar({ name, many, most, look, note }: { name: string; many: number; mos
   return (
     <li className="py-1.5">
       <div className="flex justify-between gap-4"><span>{name}</span><span className="font-mono">{number(many)}</span></div>
-      <div aria-hidden="true" className="h-2 bg-soft">
+      <div aria-hidden="true" className="h-2 bg-line">
         <m.div initial={{ scaleX: 0 }} animate={{ scaleX: 1 }} transition={{ duration: 0.4, ease: "easeOut" }}
                className={`h-full origin-left ${look}`} style={{ width: `${(many / most) * 100}%` }} />
       </div>

@@ -15,9 +15,48 @@ from app.queries import OWN, QUERIES
 from app.redact import remove_literals
 
 MIN_CHEAPER = 30  # a dry run must lower the planner's cost by at least this percent
-# "resource pressure" needs one of these two.
-BUSY_CONNECTIONS = 0.7  # this share of the limit in use
-OLD_TRANSACTION_SECONDS = 300
+OLD_TRANSACTION_SECONDS = 300  # a transaction open this long is worth asking about
+MIN_OPERATIONS = 100  # one slow read proves nothing: a latency counts only from here on
+
+# "resource pressure" needs an old transaction, or a health number (app/health.py) at or past
+# its limit. Every limit is here. "min": the number is bad when it is this low.
+LIMITS = {
+    "connections_percent": ("max", 70),
+    "connect_time": ("max", 2000),             # ms
+    "read_latency": ("max", 20),               # ms, average of one read
+    "write_latency": ("max", 20),
+    "storage_free": ("min", 2 * 1024**3),      # bytes
+    "storage_free_percent": ("min", 10),
+    "disk_read_latency": ("max", 20),          # ms, measured by Amazon at the disk
+    "disk_write_latency": ("max", 20),
+    "replica_lag_seconds": ("max", 30),
+    "cloudwatch_lag": ("max", 30),
+    "replica_lag_bytes": ("max", 100 * 1024**2),
+}
+ADVICE = {
+    "connections_percent": "{value:.0f}% of the allowed connections are in use. A person should "
+                           "check the application's connection pool.",
+    "connect_time": "Opening one connection took {value:.0f} ms. A person should check the "
+                    "network and whether the server is overloaded.",
+    "read_latency": "One disk read takes {value:.1f} ms on average. A person should check the "
+                    "server's disk.",
+    "write_latency": "One disk write takes {value:.1f} ms on average. A person should check "
+                     "the server's disk.",
+    "storage_free": "Only {gigabytes:.1f} GB of disk storage is free. A person should free "
+                    "space or enlarge the disk before the database stops.",
+    "storage_free_percent": "Only {value:.0f}% of the disk storage is free. A person should "
+                            "free space or enlarge the disk before the database stops.",
+    "disk_read_latency": "Amazon measures {value:.1f} ms for one disk read. A person should check "
+                         "the disk type and its limits in the RDS console.",
+    "disk_write_latency": "Amazon measures {value:.1f} ms for one disk write. A person should "
+                          "check the disk type and its limits in the RDS console.",
+    "cloudwatch_lag": "Amazon measures that the read replica is {value:.0f} seconds behind. A "
+                      "person should check the replica in the RDS console.",
+    "replica_lag_seconds": "The standby is {value:.0f} seconds behind. A person should check the "
+                           "standby and the network between the two servers.",
+    "replica_lag_bytes": "The standby still has to apply {megabytes:.0f} MB. A person should "
+                         "check the standby and the network between the two servers.",
+}
 # Words that do not say what is slow. A question made only of these gets no index.
 VAGUE_WORDS = set("""
 a an the is are was be been it its this that there here my our your we you they and or of in
@@ -92,7 +131,7 @@ def decide(answer: Diagnosis, facts: dict) -> Decision:
 
     if answer.diagnosis == "lock_wait":
         problems += _check_lock_wait(answer, facts)
-        advice = _lock_advice(facts.get("blockers") or [])
+        advice = _lock_advice(facts)
     elif answer.diagnosis == "slow_query":
         if not facts.get("query_stats"):
             problems.append("the query it names is not in the statistics, and the case has no "
@@ -110,10 +149,7 @@ def decide(answer: Diagnosis, facts: dict) -> Decision:
             proposal, status = fix, "awaiting_approval"
             problems = found_first
     elif answer.diagnosis == "resource_pressure":
-        usage = facts.get("connections") or {}
-        limit = usage.get("max_connections")
-        busy = limit and usage.get("in_use", 0) >= limit * BUSY_CONNECTIONS
-        if not busy and not _transaction_advice(facts):
+        if not _health_advice(facts) and not _transaction_advice(facts):
             problems.append("the facts do not show pressure on the server")
     elif answer.diagnosis == "stale_statistics":
         if not _table_advice(facts.get("tables", [])):
@@ -131,8 +167,11 @@ def decide(answer: Diagnosis, facts: dict) -> Decision:
                                 "query can use it, but every write still updates it")
             status = "awaiting_approval"
     elif answer.diagnosis == "not_a_database_problem":
+        # Not the disk, when its free space was just measured and is above the limit.
+        roomy = any(row["name"].startswith("storage") and row["status"] == "ok"
+                    for row in facts.get("health") or [])
         problems.append("the database does not explain this; look at the application or "
-                        "the server (disk, CPU, memory)")
+                        f"the server ({'' if roomy else 'disk, '}CPU, memory)")
     else:
         problems.append("diagnosis is unknown")
 
@@ -142,7 +181,8 @@ def decide(answer: Diagnosis, facts: dict) -> Decision:
     if problems:
         status, proposal = "escalated", None
     decision = Decision(status=status, reasons=problems, proposal=proposal, next_steps=advice)
-    if status != "awaiting_approval" and not facts.get("blockers"):
+    if status != "awaiting_approval" and not facts.get("blockers") and not (
+            answer.diagnosis == "lock_wait" and advice):
         decision.next_steps += next_steps(facts)
     return decision
 
@@ -166,16 +206,30 @@ def _check_evidence(answer: Diagnosis, facts: dict) -> list[str]:
 
 def _check_lock_wait(answer: Diagnosis, facts: dict) -> list[str]:
     problems = []
-    if not facts.get("blockers"):
+    if not facts.get("blockers") and not facts.get("lock_seen"):
         problems.append("lock wait claimed but nobody is blocked")
     if answer.table or answer.columns:
         problems.append("a change was proposed for a lock wait")
     return problems
 
 
-def _lock_advice(blockers: list[dict]) -> list[str]:
+def _first_blockers(rows: list[dict]) -> list[dict]:
+    """In a queue of waiting sessions only the one that waits for nobody can end it. One row
+    for each of those."""
+    waiting = {row["waiter_pid"] for row in rows}
+    first = {row["blocker_pid"]: row for row in reversed(rows) if row["blocker_pid"] not in waiting}
+    return list(first.values()) or rows
+
+
+def _lock_advice(facts: dict) -> list[str]:
+    seen = facts.get("lock_seen")
+    if seen and not facts.get("blockers"):
+        return [f"The lock seen at {seen['at'][:19].replace('T', ' ')} UTC has ended by itself: "
+                f"session {row['waiter_pid']} waited for session {row['blocker_pid']} "
+                f"({row.get('blocker_user')}). If it comes back, a person should find out why "
+                "that program keeps its transaction open." for row in _first_blockers(seen["rows"])]
     steps = []
-    for blocked in blockers:
+    for blocked in _first_blockers(facts.get("blockers") or []):
         open_for = blocked.get("blocker_open_seconds")
         age = f", whose transaction has been open {open_for:.0f}s," if open_for else ""
         steps.append(f"Ask whoever runs session {blocked['blocker_pid']}{age} to commit or "
@@ -293,7 +347,17 @@ def refuse_typed_sql(sql: str) -> str | None:
     if first_word not in ("SELECT", "WITH"):
         found = first_word[:30] or "an empty statement"
         return f"only SELECT queries are allowed, not {found}"
+    # A read-only login may still end its own login's other sessions, or lift its time limit.
+    # U&"..." spells a name in code numbers, which would hide these names.
+    found = SESSION_FUNCTIONS.search(text)
+    if found:
+        return f"{found[1] or 'U&'} is not allowed here"
     return None
+
+
+SESSION_FUNCTIONS = re.compile(
+    r'(?<![\w$])"?(pg_terminate_backend|pg_cancel_backend|set_config)\b|(?<![\w$])U&"',
+    re.IGNORECASE)
 
 
 # --- advice when nothing is offered for approval ------------------------------
@@ -304,7 +368,7 @@ def next_steps(facts: dict) -> list[str]:
              f"{index['index']};"
              for index in facts.get("indexes", []) if not index.get("valid", True)]
     steps += _table_advice(facts.get("tables", []))
-    steps += _connection_advice(facts.get("connections") or {})
+    steps += _health_advice(facts)
     steps += _transaction_advice(facts)
     plan = facts.get("plan")
     if plan and not seq_scans(plan) and facts.get("execution_ms") is not None:
@@ -332,10 +396,36 @@ def _transaction_advice(facts: dict) -> list[str]:
             if row["open_seconds"] >= OLD_TRANSACTION_SECONDS]
 
 
-def _connection_advice(usage: dict) -> list[str]:
-    used = usage.get("in_use", 0)
-    maximum = usage.get("max_connections")
-    if maximum and used > maximum * BUSY_CONNECTIONS:
-        return [f"{used} of {maximum} connections are in use. A person should check the "
-                "application's connection pool."]
-    return []
+def is_high(reading: dict) -> bool:
+    """Is this health number at or past its limit? Never for one that was not measured."""
+    kind, limit = LIMITS.get(reading["name"], (None, 0))
+    value = reading.get("value")
+    if kind is None or reading.get("status") != "ok" or value is None:
+        return False
+    if (reading.get("operations") or MIN_OPERATIONS) < MIN_OPERATIONS:
+        return False
+    return value <= limit if kind == "min" else value >= limit
+
+
+def judged(readings: list) -> list[dict]:
+    """The readings with their limit, and whether it is reached."""
+    found = []
+    for reading in readings:
+        row = reading.model_dump(mode="json")
+        found.append(row | {"limit": LIMITS.get(row["name"], (None, None))[1],
+                            "high": is_high(row)})
+    return found
+
+
+def _health_advice(facts: dict) -> list[str]:
+    """One line for each health number that is past its limit."""
+    readings = list(facts.get("health") or [])
+    usage = facts.get("connections") or {}
+    if usage.get("max_connections") and not any(
+            reading["name"] == "connections_percent" for reading in readings):
+        readings.append({"name": "connections_percent", "status": "ok",
+                         "value": 100 * usage.get("in_use", 0) / usage["max_connections"]})
+    return [ADVICE[reading["name"]].format(value=reading["value"],
+                                           gigabytes=reading["value"] / 1024**3,
+                                           megabytes=reading["value"] / 1024**2)
+            for reading in readings if is_high(reading)]

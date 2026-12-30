@@ -18,12 +18,13 @@ flowchart TD
     end
     agent <-->|question and cleaned results| model[[Chat model provider]]
     agent <-->|search text and runbooks| gemini[[Gemini embeddings]]
-    agent -->|MCP, read-only| tools[tools: queries, plans, dry run, locks, connections, replication, activity, memory, tables, runbooks]
+    agent -->|MCP, read-only| tools[tools: queries, plans, dry run, locks, connections, replication, health, activity, memory, tables, runbooks]
     tools -->|sp08_reader: the case's own test query| shopdb
     checks --> tools
     tools -->|sp08_monitor| shopdb[(shopdb: the lab)]
     tools -->|read-only login| others[(other PostgreSQL databases, local or remote)]
     executor -->|sp08_change| shopdb
+    tools -->|optional key| cloudwatch[[Amazon CloudWatch, RDS only]]
     api -->|sp08_agent| agentdb[(agentdb: cases, approvals, audit, runbooks)]
 ```
 
@@ -48,6 +49,8 @@ flowchart TD
 | A case's own test query | The real question and query, with values | Kept only in the table `case_private`; the model, the audit log, the page and the saved workflow get `?` or `[value1]`. Erased when the case is deleted |
 | Database text to model | Query text, comments, lock sessions | Treated as data; values and comments removed; nothing in it can approve or run a change |
 | App to a remote database | SQL, a password | Encrypted, with a checked certificate unless `.env` says otherwise. The login should be read-only; the Databases page warns if it is not |
+| App to CloudWatch (optional) | The name of an RDS server | A separate key that may only read metrics. The app never uses the rights of the server it runs on |
+| Administrator's password for a new database | `db/connect.sh` | Typed by a person, never saved or printed. New passwords are sent only as SCRAM hashes, so the server's log and statistics never hold them |
 | App to database | SQL | Five logins with few rights. The admin password never reaches the app |
 
 ## More than one database
@@ -61,6 +64,28 @@ flowchart TD
   case's own test query runs only if an approver allowed that for the database.
 - An approval and its SQL fingerprint include the database.
 - The app's own records always stay in `agentdb`.
+
+## Health numbers
+
+`app/health.py` measures them for the tool `get_health` and for `GET /databases/{name}/health`. The
+page's own refresh writes no audit line. Each number has a value, unit, source, time and status; one
+that can't be measured is "unavailable" with a reason.
+
+- **Latency** comes from `pg_stat_io`. It holds running totals, so two samples are subtracted. After a
+  statistics reset, or without any reads or writes in between, there is nothing to measure.
+- **Lag** is measured on the primary and on the standby itself. The time since the last replayed
+  transaction also grows when the primary is idle, so the standby reports 0 only if it is still
+  receiving and has applied everything it received.
+- **Storage** can't be seen with SQL. In Docker the app reads its own disk, which is the same one.
+- **Limits** are in one place, `LIMITS` in `app/policy.py`. Code decides what is too high, not the
+  model. Such a case gives advice and never a change.
+
+## Real locks
+
+`find_blockers` sees any lock wait on the server. The watcher looks for one every 15 seconds and opens at
+most one case an hour for each login that blocks. The case keeps the lock as it was when it was seen,
+because it has often ended before the model answers. The profile `traffic` (`app/traffic.py`) makes such
+locks the way an application does, on `inventory` only, with its own limited login.
 
 ## Watch, Ask and Auto
 
@@ -140,7 +165,7 @@ the meantime, and the case then says that they were not compared.
 ## Data and models
 
 - Data: made up by `db/03_seed.sql` with a fixed seed: 50,000 customers, 1,000,000 orders.
-- Runbooks: eight short procedures in `runbooks/`, written for this lab.
+- Runbooks: nine short procedures in `runbooks/`, written for this lab.
 - Chat model: `cc/claude-haiku-5-5` through an OpenAI-style provider set in `.env`. If its address
   starts with `http://`, the key, question and tool results travel unencrypted, and whoever runs
   the provider can read them. The scores in `docs/evidence` were measured with the earlier chat
@@ -201,6 +226,7 @@ answer is "not clear". So the model cannot quietly add a condition of its own.
 
 ## Known limitations
 
+- While any session waits for a lock, a case on that server is about the lock and offers no other fix.
 - Only B-tree indexes; in the lab on two tables. No query rewrites.
 - Other databases: PostgreSQL only, tables in the `public` schema with small-letter names. The
   30 largest tables are looked at.
@@ -219,8 +245,12 @@ answer is "not clear". So the model cannot quietly add a condition of its own.
   measured with the test query's value, `new`.
 - A question made only of general words, such as "something is wrong", gets no index.
   The word list is English and simple.
-- The model cannot see disk space, processor or memory. For such complaints it tends to
-  answer "not a database problem", and the app says to look at the application or server.
+- The model cannot see the processor or the server's memory. For such complaints the app says to look at
+  the application or server.
+- Free storage is known only for the databases in Docker and, with a key, for Amazon RDS.
+- PostgreSQL's latency includes reads answered by the server's own memory, so it can look better than the
+  disk is. CloudWatch measures the disk itself.
+- The limits for health numbers are general ones, not tuned for one server.
 - The model can be wrong. The scorecard shows how often, on a small set of planted problems.
 - One shared approver key, so the audit shows "approver", not a person.
 - "Ask your data" cannot total per day or month, join more than two tables, or find rows that are

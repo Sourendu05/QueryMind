@@ -17,12 +17,14 @@ from fastapi.security import APIKeyHeader
 from psycopg.rows import dict_row
 from pydantic import BaseModel, BeforeValidator, Field
 
-from app import (agents, ask, cases, console, databases, demo, executor, indexes, modes, report,
-                 running, testquery, watcher)
+from app import (agents, ask, cases, console, databases, demo, executor, indexes, mcp_server, modes,
+                 report, running, testquery, watcher)
 from app.audit import audit
 from app.config import get_settings
-from app.db import LAB, NotConfigured, connect, using
-from app.policy import refuse_typed_sql
+from app.db import LAB, NotConfigured, connect, explain_failure, using
+from app.health import deadlocks
+from app.health import read as read_health
+from app.policy import judged, refuse_typed_sql
 from app.queries import QUERIES
 from app.redact import clean_text, remove_literals
 from app.tables import create_tables
@@ -218,13 +220,19 @@ def _known_case(case_id: str) -> dict:
     return case
 
 
-def _checked_query(typed: str, database: str, role: str) -> str:
-    """Refuse a pasted query that is wrong or not a SELECT before a model call is paid for."""
+def _refuse_unsafe(typed: str, database: str, role: str) -> dict:
+    """Answer 403 and audit it if typed SQL breaks the policy. Returns the audit note."""
     note = {"database": database, "sql": remove_literals(typed)[:500]}
     reason = refuse_typed_sql(typed)
     if reason:
         audit(None, "sql:refused", note, actor=role)
         raise HTTPException(403, f"refused by the safety policy: {reason}")
+    return note
+
+
+def _checked_query(typed: str, database: str, role: str) -> str:
+    """Refuse a pasted query that is wrong or not a SELECT before a model call is paid for."""
+    note = _refuse_unsafe(typed, database, role)
     try:
         with using(database):
             return testquery.prepare(typed)
@@ -358,11 +366,7 @@ def _sql_error(error: psycopg.Error) -> HTTPException:
 def run_typed_sql(body: TypedSql, role: str = Depends(any_user)) -> dict:
     """Show the result of a SELECT a person typed. Everything else is refused."""
     database = _known_database(body.database)
-    note = {"database": database, "sql": remove_literals(body.sql)[:500]}
-    reason = refuse_typed_sql(body.sql)
-    if reason:
-        audit(None, "sql:refused", note, actor=role)
-        raise HTTPException(403, f"refused by the safety policy: {reason}")
+    note = _refuse_unsafe(body.sql, database, role)
     try:
         with using(database):
             result = console.run_select_typed(body.sql)
@@ -487,6 +491,28 @@ def list_databases() -> list[dict]:
         except psycopg.Error:  # the app's own records cannot be read, so nothing may change
             row |= {"mode": "watch", "test_queries": False, "note": "the mode could not be read"}
     return rows
+
+
+@app.get("/databases/{name}/health", dependencies=[Depends(any_user)])
+def database_health(name: str) -> list[dict]:
+    """The health numbers now. Read directly, not as a tool, so this writes no audit lines."""
+    with using(_known_database(name)):
+        return judged(read_health())
+
+
+@app.get("/databases/{name}/locks", dependencies=[Depends(any_user)])
+def database_locks(name: str) -> dict:
+    """Who waits for a lock now, on the whole server. This writes no audit lines either."""
+    try:
+        with using(_known_database(name)):
+            with connect("monitor", autocommit=True, retries=0) as conn:
+                counted = deadlocks(conn)
+            found = mcp_server.find_blockers()
+    except NotConfigured as problem:
+        return {"status": "unavailable", "reason": str(problem), "waiting": []}
+    except psycopg.Error as error:
+        return {"status": "unavailable", "reason": explain_failure(error), "waiting": []}
+    return {"status": found.status, "reason": found.reason, "waiting": found.data or []} | counted
 
 
 @app.put("/databases/{name}/mode", dependencies=[Depends(approver_only)])

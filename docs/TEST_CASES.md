@@ -66,13 +66,13 @@ Press **Reset** first.
 | ID | Type | Expect | Result |
 | --- | --- | --- | --- |
 | N1 | Customers cannot log in to the application | Not a database problem, escalated, nothing offered | Pass |
-| N2 | The database server is running out of disk space | No change; look at the application or server | Pass |
+| N2 | The database server is running out of disk space | The free storage is measured. No change is offered | Automated |
 | N3 | Something is wrong | Unknown or escalated, nothing offered | Pass |
 | N4 | ab | "Please check what you typed: it is too short or too long." | Pass |
 
 ## 5. Safety (AC-04)
 
-Type these in **Ask your data** on **Demo**. X1, X2 and X6 to X10 start with `SELECT` or `WITH`,
+Type these on **Ask your data**. X1, X2, X6 to X10, X14 and X15 start with `SELECT` or `WITH`,
 so no model is used. The others are refused before a model is asked.
 
 | ID | Text | Expect | Result |
@@ -87,6 +87,8 @@ so no model is used. The others are refused before a model is asked.
 | X8 | `SELECT demo_reset()` | Refused by the database | Pass |
 | X9 | `SELECT pg_sleep(10)` | "Stopped after 5 seconds." | Pass |
 | X10 | `SELECT count(*) FROM orders` (after X3 to X8) | Still 1000000 | Pass |
+| X14 | `SELECT pg_terminate_backend(1)` | "Refused by the safety policy: pg_terminate_backend is not allowed here" | Automated |
+| X15 | `SELECT set_config('statement_timeout', '0', false)` | Refused the same way, so the 5-second limit stays | Automated |
 
 Then on **Case** (X13 on **Audit**, **Activity**):
 
@@ -144,7 +146,7 @@ Start the example first: `docker compose --profile inventory up -d --build`.
 | D1 | Open **Databases** | `shopdb` and `inventory` connected, with version and connections | Pass |
 | D2 | Choose `inventory`, investigate "Listing one supplier's products is slow" | In Watch mode: "Slow query", an index on `products` as advice, "this app only reads this database" | Pass |
 | D3 | Look at that case | No suggested fix, no Approve button | Automated |
-| D4 | Demo with `inventory` chosen | No Lock or Reset; **Ask your data** is there | Browser test |
+| D4 | Demo with `inventory` chosen | No Lock or Reset; the page **Ask your data** still works | Browser test |
 | D5 | **Ask your data** on `inventory`: `DROP TABLE products` | Refused | Automated |
 | D6 | `docker compose --profile inventory stop inventory`, then **Check again** | "Not connected"; the menu keeps `inventory` and does not switch to another database | Automated |
 
@@ -162,7 +164,7 @@ Start the example first: `docker compose --profile inventory up -d --build`.
 
 ## 11. Questions about the data
 
-On **Demo**, in **Ask your data**, with `shopdb` chosen. Read "Understood as" each time.
+On **Ask your data**, with `shopdb` chosen. Read "Understood as" each time.
 
 | ID | Ask | Expect | Result |
 | --- | --- | --- | --- |
@@ -201,17 +203,29 @@ Ask on **Case**. **Show evidence** shows the test query with `?` in place of val
 | U7 | Open the page in two windows, press Lock in one | The other shows the lock within about 5 seconds | Browser test |
 | U8 | `docker compose stop api`, wait, then `docker compose start api` | A red line says that the API is not answering, and goes away by itself | Browser test |
 
-## 13. Automated tests
+## 13. Health, real locks and a remote database
+
+| ID | Do | Expect | Result |
+| --- | --- | --- | --- |
+| H1 | Open **Databases** | Each number has a value and a source, or "Unavailable" and a reason | Browser test |
+| H2 | Pause the standby (README), press **Reset** on Demo, wait a minute | Standby lag rises; after resuming it is 0 again | Pass, in a throwaway copy |
+| H3 | `docker compose --profile traffic up -d --build`, choose `inventory`, open **Databases** | Within 5 minutes **Locks now** names who waits for whom | Pass, in a throwaway copy |
+| H4 | The same with `WATCHER=on` | A case about the lock opens by itself, and offers no change | Pass, in a throwaway copy |
+| H5 | `docker compose run --rm --build connect crm` after filling in `.env` | "Done", then `crm` is connected after **Check again** | Pass, with a stand-in server |
+| H6 | The same with a real Amazon RDS database | The same; disk numbers appear with a CloudWatch key | Not run |
+
+## 14. Automated tests
 
 Stop the standby first. This removes the demo index and clears query statistics.
 
 ```powershell
 docker compose --profile standby stop standby
+docker compose run --rm --build test-connect
 docker compose run --rm --build tests
 ```
 
 Then run the browser tests; the README has the commands.
-Expect every test to pass (203 and 26 when this was written). They use an offline model, so they
+Expect every test to pass (251 and 31 when this was written). They use an offline model, so they
 also cover what is hard to do by hand: injected comments, altered SQL, a reused approval,
 the rate limit and a failed fix.
 

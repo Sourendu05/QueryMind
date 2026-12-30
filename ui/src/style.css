@@ -1,7 +1,8 @@
 @import "tailwindcss";
 
 /* Every colour of the page. light-dark(a, b) is a in the light theme and b in the dark one.
-   Text in any of these colours has a contrast of at least 5:1 on page, panel and soft. */
+   Text in any of these colours has a contrast of at least 5:1 on page, panel, soft
+   and every tint. colors.test.ts checks that. */
 :root {
   color-scheme: light dark; /* follows the computer until someone presses the button */
   --page: light-dark(#f2f5fa, #0f141c);
@@ -20,11 +21,44 @@
   /* Supporting colours: who did a step. */
   --agent: light-dark(#0b687c, #6cc6d9); /* the AI model chose it */
   --check: light-dark(#6b4796, #c4a9ec); /* code did it */
+  /* Colours with a meaning: a page, a health number, a kind of diagnosis. A word always stands
+     next to them. The tint is for panels, the band for page headers; on a band use only ink. */
+  --blue: light-dark(#1f5fc4, #82b1f7);
+  --blue-tint: light-dark(#e9eff9, #253144);
+  --blue-band: light-dark(#d2dff3, #33445f);
+  --teal: light-dark(#0a6775, #5fc7d6);
+  --teal-tint: light-dark(#e6f0f1, #20343f);
+  --teal-band: light-dark(#cee1e3, #2a4a56);
+  --violet: light-dark(#7340b8, #c3a2f2);
+  --violet-tint: light-dark(#f1ecf8, #2d2f43);
+  --violet-band: light-dark(#e3d9f1, #44405d);
+  --pink: light-dark(#ab2478, #f08fc6);
+  --pink-tint: light-dark(#f7e9f2, #332d3d);
+  --pink-band: light-dark(#eed3e4, #4f3b52);
+  --indigo: light-dark(#3f3aa8, #a3a5f7);
+  --indigo-tint: light-dark(#ecebf6, #293044);
+  --indigo-band: light-dark(#d9d8ee, #3b415f);
+  --steel: light-dark(#4b6075, #a5b8cc);
+  --steel-tint: light-dark(#edeff1, #29323e);
+  --steel-band: light-dark(#dbdfe3, #3c4653);
+  /* The same colours on the dark bar, for the menu. */
+  --blue-bar: #82b1f7;
+  --teal-bar: #5fc7d6;
+  --violet-bar: #c3a2f2;
+  --pink-bar: #f08fc6;
+  --indigo-bar: #a3a5f7;
   /* Only for status. */
   --good: light-dark(#1b7040, #72cd98);
   --wait: light-dark(#855400, #e6b65a);
   --bad: light-dark(#ad2a20, #f38d84);
 }
+/* data-hue on an element gives it, and everything inside, one of these colours. */
+[data-hue="blue"] { --hue: var(--blue); --tint: var(--blue-tint); --band: var(--blue-band); --bar-hue: var(--blue-bar); }
+[data-hue="teal"] { --hue: var(--teal); --tint: var(--teal-tint); --band: var(--teal-band); --bar-hue: var(--teal-bar); }
+[data-hue="violet"] { --hue: var(--violet); --tint: var(--violet-tint); --band: var(--violet-band); --bar-hue: var(--violet-bar); }
+[data-hue="pink"] { --hue: var(--pink); --tint: var(--pink-tint); --band: var(--pink-band); --bar-hue: var(--pink-bar); }
+[data-hue="indigo"] { --hue: var(--indigo); --tint: var(--indigo-tint); --band: var(--indigo-band); --bar-hue: var(--indigo-bar); }
+[data-hue="steel"] { --hue: var(--steel); --tint: var(--steel-tint); --band: var(--steel-band); }
 :root[data-theme="light"] {
   color-scheme: light;
 }
@@ -47,6 +81,16 @@
   --color-on-accent: var(--on-accent);
   --color-agent: var(--agent);
   --color-check: var(--check);
+  --color-blue: var(--blue);
+  --color-teal: var(--teal);
+  --color-violet: var(--violet);
+  --color-pink: var(--pink);
+  --color-indigo: var(--indigo);
+  --color-steel: var(--steel);
+  --color-hue: var(--hue);
+  --color-tint: var(--tint);
+  --color-band: var(--band);
+  --color-bar-hue: var(--bar-hue);
   --color-good: var(--good);
   --color-wait: var(--wait);
   --color-bad: var(--bad);

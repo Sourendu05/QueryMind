@@ -123,6 +123,9 @@ def execute(case_id: str, proposal: dict, proposed_hash: str, database: str = LA
         problem = indexes.database_problem(spec)
         if problem:
             return _refused(case_id, problem)
+        busy = actions.too_busy()  # a held lock would make the index wait, then fail
+        if busy:
+            return _refused(case_id, f"not now: {busy}")
         if not claim(case_id, spec, database):  # the last check before the change
             return _refused(case_id, "no valid, unused, unexpired approval (approve within "
                                      f"{APPROVAL_MINUTES} minutes of the proposal)")
@@ -307,8 +310,10 @@ def measure_real_runs(proposal: dict, execution: dict, database: str) -> dict | 
     with using(database):
         now = numbers(proposal)
         uses = index_uses(actions.action_of(proposal, database).name)
-    # Fewer calls than at the start means the statistics were reset, so all of them are new.
-    reset = now["calls"] < start["calls"]
+    # Counts only grow, so a lower one means the statistics were reset: all runs are new.
+    # shortcut: a reset followed by more runs than before goes unseen; the check below then
+    # still refuses a time of 0 or less. Compare stats_since (PostgreSQL 17) to see every reset.
+    reset = now["calls"] < start["calls"] or now["total_ms"] < start["total_ms"]
     runs = now["calls"] - (0 if reset else start["calls"])
     if runs < MIN_REAL_RUNS:
         if time.time() - execution["at"] < MAX_WAIT_HOURS * 3600:
@@ -319,6 +324,10 @@ def measure_real_runs(proposal: dict, execution: dict, database: str) -> dict | 
         return execution | {"passed": None, "reason": "there is no run time from before the "
                             "index to compare with. The index is still there."}
     mean = round((now["total_ms"] - (0 if reset else start["total_ms"])) / runs, 3)
+    if mean <= 0:
+        return execution | {"passed": None, "reason": "the statistics were reset while the "
+                            "query was measured, so nothing can be proved. The index is still "
+                            "there."}
     passed, percent, problem = judge(before["mean_ms"], mean, True)
     if not uses:
         passed, problem = False, "no query uses the new index"

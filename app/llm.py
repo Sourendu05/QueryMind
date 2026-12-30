@@ -51,15 +51,17 @@ Rules:
 - If a tested index is not clearly cheaper, test one more: put the other columns the query reads
   after the filtered one, so that the table itself need not be read.
 - [value1], [value2] ... and ? stand for values that were hidden from you.
-- lock_wait: only if find_blockers lists blocked sessions. Name both PIDs.
-- resource_pressure: only if the facts show it: connections near the limit, or a transaction
-  in get_activity that has been open for more than 5 minutes.
+- lock_wait: only if find_blockers lists blocked sessions, or if the first message shows a lock
+  that code saw. Name both PIDs, and say so if the lock has ended since.
+- resource_pressure: only if the facts show it: a number in get_health with high = true, or a
+  transaction in get_activity that has been open for more than 5 minutes. For complaints about
+  disk space, slow storage, connections or an old copy of the data, call get_health.
 - stale_statistics: a table has many dead rows or many changes since it was analyzed.
 - broken_index: get_index_usage lists an index with valid = false.
 - not_a_database_problem: the complaint is not about the database (for example logins or
   passwords) and nothing in the database explains it.
-- unknown: the evidence does not explain the complaint, or a tool was unavailable. You
-  cannot see disk space, CPU or memory of the server.
+- unknown: the evidence does not explain the complaint, or a tool was unavailable. get_health
+  shows free storage where it can be measured. You cannot see the CPU or memory of the server.
 - For every answer except not_a_database_problem and unknown, search_runbooks first and
   put the doc_id you used in runbook_ids."""
 
@@ -154,15 +156,18 @@ def _fake_step(messages: list, finish_only: bool) -> AIMessage:
     for name in ["get_top_queries", "find_blockers"]:
         if need(name):
             return _call(name, {})
-    if results.get("find_blockers", {}).get("data"):
+    if results.get("find_blockers", {}).get("data") or "code saw this lock" in question:
         if need("search_runbooks"):
             return _call("search_runbooks", {"question": "waiting on a lock held by another"})
         return _finish("lock_wait", results)
-    if "connection" in question:
-        if need("get_connections"):
-            return _call("get_connections", {})
+    if "connection" in question or "storage" in question or "standby" in question:
+        if need("get_health"):
+            return _call("get_health", {})
         if need("search_runbooks"):
-            return _call("search_runbooks", {"question": "too many connections"})
+            topic = ("too many connections" if "connection" in question else
+                     "disk storage is full and reads are slow" if "storage" in question else
+                     "standby replication lag")
+            return _call("search_runbooks", {"question": topic})
         return _finish("resource_pressure", results)
     if "after a very large update" in question or "old statistics" in question:
         if need("get_index_usage"):

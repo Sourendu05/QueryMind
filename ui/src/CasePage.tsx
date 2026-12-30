@@ -39,7 +39,7 @@ export function CasePage({ role, database, caseId, news }: {
   const list = <CaseList role={role} database={database} openId={id} news={news} onOpen={open} />;
   const change = () => { reload(); news.askNow(); };
   return (
-    <div className="mt-2 grid gap-x-10 gap-y-4 md:grid-cols-[17rem_minmax(0,1fr)]">
+    <div className="grid gap-x-10 gap-y-4 md:grid-cols-[17rem_minmax(0,1fr)]">
       {wide ? <aside aria-label="Earlier cases" className="min-w-0">{list}</aside> : (
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
           <Button onClick={() => setDrawer(true)}>Earlier cases</Button>
@@ -75,10 +75,10 @@ function Ask({ database, onStarted }: { database: string; onStarted: () => void 
     });
   }
   return (
-    <form onSubmit={submit} className="rounded border border-l-4 border-line border-l-accent bg-panel p-4 sm:p-5">
-      <h1 className="text-2xl font-semibold">
+    <form onSubmit={submit} className="rounded border border-l-4 border-line border-l-hue bg-tint p-4 sm:p-5">
+      <h2 className="text-xl font-semibold">
         <label htmlFor="question">What is wrong with {database}?</label>
-      </h1>
+      </h2>
       <p id="hint" className="mb-3 text-muted">
         Say what you were doing, for example: listing one supplier's products is slow.
       </p>

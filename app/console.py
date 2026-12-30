@@ -9,6 +9,7 @@ from app.db import connect
 MAX_ROWS = 100
 MAX_CHARS = 1_000_000  # of shown text, so large rows cannot fill the memory
 MAX_SECONDS = 5
+BATCH = 10  # rows fetched per trip to the database
 
 
 def run_select_typed(sql, parameters: list | None = None) -> dict:
@@ -24,21 +25,25 @@ def run_select_typed(sql, parameters: list | None = None) -> dict:
             cursor.execute(sql, parameters)
             columns = [column.name for column in cursor.description]
             deadline = time.monotonic() + MAX_SECONDS
-            row = cursor.fetchone()  # one row at a time, so we can stop early
-            while row is not None:
+            # A few rows per trip: a distant server takes one network delay for each trip,
+            # and few rows at a time let us stop early.
+            batch = cursor.fetchmany(BATCH)
+            while batch and not more:
                 # The database's 5s limit counts each fetch alone; this counts them all.
                 if time.monotonic() > deadline:
                     raise psycopg.errors.QueryCanceled()
-                # Text, so dates and decimals always fit into JSON.
-                shown = [None if value is None else str(value) for value in row]
-                size += sum(len(text) for text in shown if text is not None)
-                # shortcut: one value of hundreds of MB still reaches memory before this
-                # check; docker-compose.yml limits the api container's memory.
-                if len(rows) == MAX_ROWS or size > MAX_CHARS:
-                    more = True
-                    break
-                rows.append(shown)
-                row = cursor.fetchone()
+                for row in batch:
+                    # Text, so dates and decimals always fit into JSON.
+                    shown = [None if value is None else str(value) for value in row]
+                    size += sum(len(text) for text in shown if text is not None)
+                    # shortcut: a batch of huge values still reaches memory before this
+                    # check; docker-compose.yml limits the api container's memory.
+                    if len(rows) == MAX_ROWS or size > MAX_CHARS:
+                        more = True
+                        break
+                    rows.append(shown)
+                else:
+                    batch = cursor.fetchmany(BATCH)
         database_ms = round((time.perf_counter() - start) * 1000, 1)
         conn.rollback()
     return {"columns": columns, "rows": rows, "more": more, "database_ms": database_ms}

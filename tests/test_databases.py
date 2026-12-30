@@ -50,7 +50,7 @@ def test_each_database_reports_its_own_status(others):
     plain = status("plain")
     assert plain["connected"] and not plain["query_statistics"] and not plain["index_dry_run"]
     gone = status("gone")
-    assert not gone["connected"] and "OperationalError" in gone["problem"]
+    assert not gone["connected"] and "no answer" in gone["problem"]
     half = status("half")
     assert "DB_HALF_PASSWORD" in half["problem"] and not half["connected"]
 

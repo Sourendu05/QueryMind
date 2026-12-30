@@ -55,9 +55,11 @@ everything; the viewer key can look, create cases, stop them and ask about the d
    answer is not used. A fix that is already running is never stopped halfway.
    The approver can delete cases: one, several (**Select**) or all finished ones of a database.
    A deleted case leaves the list and can't be opened; its audit lines, approvals and costs stay.
-2. **Databases:** which ones are connected, and what the agent may do on each.
-3. **Demo:** make a lock wait, make a query slow, reset, and **ask your data** (below).
-4. **Audit:** totals, who did what in plain words, and the database right now.
+2. **Ask your data:** a question in plain English or a `SELECT` (below).
+3. **Databases:** which ones are connected, their health, who waits for a lock now, and what the
+   agent may do on each.
+4. **Demo:** make a lock wait, make a query slow, and reset.
+5. **Audit:** totals, who did what in plain words, and the database right now.
 
 **Ask your data** takes a question in plain English or a `SELECT`. A `SELECT` runs as typed,
 without the AI model. For a question, the model only fills in a form (table, columns, filters,
@@ -74,6 +76,19 @@ time, and is timed again after an approved fix. The page shows it above Approve,
 assumed. A fix proved this way always waits for a person, also in Auto mode. The AI model never sees its values. They are saved with the case and erased when the case is
 deleted. On other databases test queries are off until an approver allows them.
 
+**Health** on the **Databases** page is measured every minute while it is open. A number that can't be
+measured says "Unavailable" and why; it is never shown as 0.
+
+| Number | Where it comes from |
+| --- | --- |
+| Connections in use, time to connect | PostgreSQL, and this app opening a new connection |
+| Read and write latency | PostgreSQL 16 or newer with `track_io_timing` on, between two samples |
+| Free storage | Docker's disk for the databases of this project; CloudWatch for Amazon RDS; otherwise unavailable |
+| Standby lag | The primary, and the standby itself |
+
+Code compares them with fixed limits (`LIMITS` in [app/policy.py](app/policy.py)). Past a limit the
+agent only advises. On Windows, Docker's disk is a virtual one: your own disk can fill up first.
+
 **Open pages stay up to date.** Every 4 seconds each visible page asks if anything changed, and
 reads its data again only then. The databases are checked when you open or return to the page
 after 30 seconds, and every minute on the Databases page.
@@ -89,7 +104,8 @@ The same actions are available as an API at `http://localhost:8000/docs`.
 
 **Watcher (optional):** set `WATCHER=on` in `.env`, then run `docker compose up -d api`
 (a plain restart does not reread `.env`). Every minute it
-looks at every database for trouble and opens a case by itself, at most 6 an hour for each
+looks at every database for trouble (slow queries, waiting sessions, a health number past its
+limit) and opens a case by itself, at most 6 an hour for each
 database. It is off by default because every case is a paid model call.
 A database in **Auto** mode (below) is always watched, also with `WATCHER=off`.
 Reset and Approve run the slow query many times themselves, so the watcher may open a case
@@ -149,40 +165,83 @@ docker compose exec inventory bash /opt/setup/plant.sh traffic 300
 
 `plant.sh clean` puts the normal settings back.
 
-**Add your own.**
+**See a real lock.** A small program behaves like a warehouse application on `inventory`: several
+sessions sell and restock products, and every few minutes one keeps its transaction open for 40 to 60
+seconds, so others really wait. It always ends by itself and the total stock stays the same.
 
-1. An administrator of that database runs [db/other_database.sql](db/other_database.sql) in
-   it. It creates a read-only login and changes no data. The command is in the file. Run it
-   again after new tables were added.
-2. Add it to `.env`. The name is your choice (small letters, digits, `_`); here it is `crm`:
+```powershell
+docker compose --profile traffic up -d --build
+docker compose --profile traffic stop traffic
+```
 
-   ```text
-   OTHER_DATABASES=inventory,standby,crm
-   DB_CRM_HOST=db.example.com
-   DB_CRM_PORT=5432
-   DB_CRM_DATABASE=crm
-   DB_CRM_USER=querymind_monitor
-   DB_CRM_PASSWORD=
-   ```
+The first line starts it, the second stops it. The first long lock comes after about 20 seconds.
+Choose `inventory` and open **Databases**: **Locks now** shows who waits for whom. With
+`WATCHER=on` a case opens by itself. Nothing ever ends a session. While any session waits for a lock,
+the agent looks at that first and offers no other fix.
 
-   For **Ask your data** and test queries, also set `DB_CRM_READER_USER` and `DB_CRM_READER_PASSWORD`.
-   For Ask and Auto, also set `DB_CRM_CHANGE_USER=querymind_change` and
-   `DB_CRM_CHANGE_PASSWORD`.
-3. Run `docker compose up -d api`, then open the **Databases** page.
+### Connect a remote database
 
-- **Rights for fixes:** the script creates the login for changes only with
-  `-v change_pw='...'`. On PostgreSQL 17 it may then clean up and refresh, but cannot read,
-  change or delete a row. Creating indexes needs `-v allow_indexes=yes`, which gives it the
-  rights of the tables' **owner**. An owner can also change and delete rows: the protection is
-  that the app only runs its four fixed statements. Before version 17 every fix needs this.
-- **Encryption:** by default the connection must be encrypted and the server must prove its
-  identity (`verify-full`). If the server uses its own certificate authority (Amazon RDS does),
-  put that file in a `certs` folder in this project, set
-  `DB_CRM_SSLROOTCERT=/app/certs/FILE.pem` and rebuild with `docker compose up -d --build api`.
-  `DB_CRM_SSLMODE=disable` is only for a database on this computer.
+**1. Fill in `.env`.** The name is your choice (small letters, digits, `_`); here it is `crm`. Think
+of new passwords; the next step creates the logins with them. Leave the reader password out to
+switch off **Ask your data**, and the change password for advice only.
+
+```text
+OTHER_DATABASES=inventory,standby,crm
+DB_CRM_HOST=mydb.abc123.ap-northeast-1.rds.amazonaws.com
+DB_CRM_DATABASE=crm
+DB_CRM_PASSWORD=
+DB_CRM_READER_PASSWORD=
+DB_CRM_CHANGE_PASSWORD=
+```
+
+**2. Run one command.** It asks for that database's administrator, and saves neither the name nor
+the password. It creates the logins, changes no data, and says in plain words what was not allowed:
+
+```powershell
+docker compose run --rm --build connect crm
+```
+
+**3. Open the Databases page and press "Check again".** The new database starts in Watch mode. Run
+the command again when new tables were added.
+
+The agent fixes four kinds of problems (the table above). For locks, storage, latency and connections
+it only advises.
+
+**Amazon RDS**
+
+- **Recommended:** run QueryMind on its EC2 server in the same VPC as the database. In the database's
+  security group, allow port 5432 only from the security group of that server.
+- **From a laptop:** the database must be publicly accessible. Allow port 5432 only from your own IP
+  address, never from `0.0.0.0/0`.
+- **Parameter group:** Amazon's default one can't be edited, so make your own for these two. Add
+  `pg_stat_statements` to `shared_preload_libraries` if it is not there (needs a restart); without it
+  slow queries can't be found. Set `track_io_timing` to 1 (no restart); without it there is no latency.
+- **Certificate:** Amazon's certificates are already in the images and are used by themselves.
+- **Indexes:** the command asks before it gives the right to create them. If the tables belong to the
+  administrator, that right is not given, and the agent only tells you the command.
+- **Disk numbers (optional):** free storage and disk latency come from CloudWatch. Make an access key
+  that may only do `cloudwatch:GetMetricData` and set `CLOUDWATCH_ACCESS_KEY` and
+  `CLOUDWATCH_SECRET_KEY` in `.env`. Without it they are shown as unavailable.
+
+**If it does not connect**, the page and the command say which kind of problem it is: address not
+found, no answer (firewall), wrong password, certificate, or missing extension.
+
+**More settings**
+
+- `DB_CRM_PORT` (5432), and `DB_CRM_USER`, `DB_CRM_READER_USER` and `DB_CRM_CHANGE_USER` if you made
+  logins with other names yourself.
+- **Rights for fixes:** on PostgreSQL 17 the change login may clean up and refresh, but cannot read,
+  change or delete a row. Creating indexes needs the rights of the tables' **owner**, who can also change
+  and delete rows: the protection is that the app only runs its four fixed statements. Before version
+  17 every fix needs this.
+- **Encryption:** the connection must be encrypted and the server must prove its identity
+  (`verify-full`). For a server with its own certificate authority, put that file in a `certs` folder in
+  this project, set `DB_CRM_SSLROOTCERT=/app/certs/FILE.pem` and rebuild with
+  `docker compose up -d --build api`. The command of step 2 can't read that file; run
+  [db/other_database.sql](db/other_database.sql) by hand there. `DB_CRM_SSLMODE=disable` is only for a
+  database on this computer.
 - **A database on this computer, outside Docker:** the host is `host.docker.internal`, not
   `localhost`.
-- **Network:** the remote server's firewall must let this computer in.
 - **Direct address:** use the database itself, not a connection pooler. The app sets read-only
   mode and time limits for each session, which a pooler can drop.
 - **Privacy:** the names of tables, columns, databases and logins, index definitions and query
@@ -317,10 +376,11 @@ delete the state bucket and any `/querymind/` parameters in the AWS console.
 ## Test
 
 ```powershell
+docker compose run --rm --build test-connect
 docker compose run --rm --build tests
 ```
 
-Tests use an offline fake model and keep their records in `agentdb_test`. They share
+The first line tests the command that connects a remote database, on a server of its own. The others use an offline fake model and keep their records in `agentdb_test`. They share
 the real `shopdb`: each run removes the demo index, clears the query statistics and
 ends a running lock demo.
 

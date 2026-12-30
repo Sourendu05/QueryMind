@@ -14,7 +14,7 @@ import time
 
 import psycopg
 
-from app import actions, cases, databases, mcp_server, modes
+from app import actions, agents, cases, databases, mcp_server, modes
 from app.config import get_settings
 from app.db import LAB, NotConfigured, connect, using
 from app.policy import in_public, maintenance_need
@@ -27,6 +27,20 @@ SLOW_MS = 15        # average time of the runs since the last look
 MIN_NEW_CALLS = 5
 MIN_ROWS = 1000     # a smaller table is not worth a model call
 MAX_PER_HOUR = 6    # cases the watcher may open, for each database
+# The question for each health number that is past its limit (app/policy.py).
+HEALTH = {
+    "connections_percent": "Almost all connections of the database server are in use",
+    "connect_time": "Opening a new connection to the database takes very long",
+    "read_latency": "The database reads from its storage very slowly",
+    "write_latency": "The database writes to its storage very slowly",
+    "storage_free": "The database server is running out of disk storage",
+    "storage_free_percent": "The database server is running out of disk storage",
+    "disk_read_latency": "The database reads from its storage very slowly",
+    "disk_write_latency": "The database writes to its storage very slowly",
+    "cloudwatch_lag": "The standby copy is far behind the database",
+    "replica_lag_seconds": "The standby copy is far behind the database",
+    "replica_lag_bytes": "The standby copy is far behind the database",
+}
 
 
 def look(previous: dict, database: str = LAB) -> tuple[list[tuple[str, str]], dict]:
@@ -36,15 +50,12 @@ def look(previous: dict, database: str = LAB) -> tuple[list[tuple[str, str]], di
     """
     found = []
     with using(database):
-        blockers = mcp_server.find_blockers()
         top = mcp_server.get_top_queries()
         usage = mcp_server.get_index_usage() if database != LAB else None
+        numbers = mcp_server.get_health()
 
-    for row in blockers.data or []:
-        if (row["waiting_seconds"] or 0) >= LOCK_SECONDS:
-            found.append((f"lock:{row['waiter_pid']}",
-                          "A database session has been waiting for a lock and has not finished"))
-            break
+    found += [(f"health:{HEALTH[reading['name']]}", HEALTH[reading["name"]])
+              for reading in numbers.data or [] if reading["high"]]
     if usage and usage.data:
         found += _neglected(usage.data)
 
@@ -83,7 +94,9 @@ def may_open(signal: str, database: str = LAB) -> bool:
     with connect("agent") as conn:
         same, total, measuring = conn.execute(
             "SELECT count(*) FILTER (WHERE signal = %(signal)s AND"
-            "   (created_at > now() - interval '1 hour' OR status <> 'completed')),"
+            "   (created_at > now() - interval '1 hour'"
+            # Every lock is a new event, so an old one that was not explained does not count.
+            "    OR (status <> 'completed' AND signal NOT LIKE 'lock:%%'))),"
             " count(*) FILTER (WHERE created_at > now() - interval '1 hour'),"
             " count(*) FILTER (WHERE status = 'verifying')"
             " FROM cases WHERE source = 'watcher' AND database = %(database)s"
@@ -94,14 +107,35 @@ def may_open(signal: str, database: str = LAB) -> bool:
     return same == 0 and total < MAX_PER_HOUR
 
 
+def check_locks(database: str = LAB) -> bool:
+    """Open a case for a session that waits too long. One small query, so it can run often:
+    most locks end by themselves within a minute."""
+    with using(database):
+        rows = mcp_server.find_blockers().data or []
+    rows = [row for row in rows if (row["waiting_seconds"] or 0) >= LOCK_SECONDS]
+    if not rows:
+        return False
+    # shortcut: one case an hour for each login that blocks others, whatever table it locks;
+    # add the table to the signal when one login locks several.
+    signal = f"lock:{rows[0]['blocker_user']}"
+    if not may_open(signal, database):
+        return False
+    cases.start_case("A database session has been waiting for a lock and has not finished",
+                     source="watcher", signal=signal, database=database,
+                     facts={"lock_seen": agents.lock_seen(rows)})
+    return True
+
+
 def check_once(previous: dict, database: str = LAB) -> dict:
     found, now = look(previous, database)
+    if check_locks(database):
+        return now  # one case at a time
     if database != LAB:
         with using(database):
             busy = actions.too_busy()
-        if busy:  # nothing could be fixed now, so do not pay for a case; look again soon
+        if busy:  # nothing could be fixed now, so only open cases that never offer a fix
             found = [(signal, question) for signal, question in found
-                     if signal.startswith("lock:")]
+                     if signal.startswith("health:")]
     for signal, question in found:
         if may_open(signal, database):
             cases.start_case(question, source="watcher", signal=signal, database=database,
@@ -125,6 +159,15 @@ def check_all(previous: dict[str, dict]) -> dict[str, dict]:
     return now
 
 
+def check_all_locks(reachable: dict) -> None:
+    """Between two looks. A database that did not answer last time has to wait for the next."""
+    for database in set(watched()) & set(reachable):
+        try:
+            check_locks(database)
+        except (psycopg.Error, NotConfigured) as error:
+            logging.warning("watcher: %s: %s", database, type(error).__name__)
+
+
 def _run_forever() -> None:
     previous = {}
     next_look = 0.0
@@ -134,6 +177,8 @@ def _run_forever() -> None:
             if time.monotonic() >= next_look:
                 next_look = time.monotonic() + INTERVAL_SECONDS
                 previous = check_all(previous)
+            else:
+                check_all_locks(previous)
         except Exception as error:  # for example the app's own database is restarting
             logging.warning("watcher: %s", type(error).__name__)
         time.sleep(TICK_SECONDS)

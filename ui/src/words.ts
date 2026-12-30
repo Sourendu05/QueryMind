@@ -1,7 +1,7 @@
 // The plain-language words of a case, made by code from what was saved.
 // No model call, and no number that was not measured.
 
-import type { Case, CaseInList } from "./types.ts";
+import type { Case, CaseInList, Reading } from "./types.ts";
 
 export const LAB = "shopdb";
 
@@ -97,15 +97,19 @@ function problemHeadline(it: Case): string {
   if (fix?.action === "reindex") return `The index ${fix.index} is broken`;
 
   const blocked = it.blockers?.[0];
+  const before = it.lock_seen?.rows[0];
   switch (it.diagnosis?.diagnosis) {
     case "lock_wait":
       return blocked
         ? `Session ${blocked.waiter_pid} is stuck waiting for session ${blocked.blocker_pid}`
-        : "A lock was suspected, but nobody is waiting";
+        : before ? `Session ${before.waiter_pid} had to wait for session ${before.blocker_pid}. That lock has ended`
+          : "A lock was suspected, but nobody is waiting";
     case "slow_query":
       return "A query is slow, but there is no safe fix to offer";
-    case "resource_pressure":
-      return "The server may be under pressure";
+    case "resource_pressure": {
+      const past = it.health?.find((reading) => reading.high);
+      return past ? LIMIT_WORDS[past.name] ?? "The server is under pressure" : "The server may be under pressure";
+    }
     case "stale_statistics":
       return "A table may have dead rows or old statistics";
     case "broken_index":
@@ -115,6 +119,47 @@ function problemHeadline(it: Case): string {
     default:
       return "The agent could not find the cause";
   }
+}
+
+const LIMIT_WORDS: Record<string, string> = {
+  connections_percent: "Almost all connections of the server are in use",
+  connect_time: "Opening a connection takes too long",
+  read_latency: "Reading from the disk is slow",
+  write_latency: "Writing to the disk is slow",
+  storage_free: "The disk is almost full",
+  storage_free_percent: "The disk is almost full",
+  disk_read_latency: "Reading from the disk is slow",
+  disk_write_latency: "Writing to the disk is slow",
+  cloudwatch_lag: "The standby copy is far behind",
+  replica_lag_seconds: "The standby copy is far behind",
+  replica_lag_bytes: "The standby copy is far behind",
+};
+
+/** Every kind of diagnosis: its name and its colour. */
+export const KINDS: Record<string, [string, string]> = {
+  slow_query: ["Slow query", "violet"],
+  lock_wait: ["Lock wait", "pink"],
+  resource_pressure: ["Server under pressure", "indigo"],
+  stale_statistics: ["Old statistics or dead rows", "teal"],
+  broken_index: ["Broken index", "blue"],
+  not_a_database_problem: ["Not a database problem", "steel"],
+  unknown: ["Cause not found", "steel"],
+};
+
+/** A health number with its unit, "937.6 GB free". */
+export function amount(it: Pick<Reading, "name" | "unit" | "value">): string {
+  const value = it.value ?? 0;
+  const short = (some: number) => some.toLocaleString("en-US",
+    some < 0.1 ? { maximumSignificantDigits: 2 } : { maximumFractionDigits: some < 10 ? 2 : 1 });
+  const after = it.name.startsWith("storage") ? " free" : it.name === "replica_lag_bytes" ? " behind"
+    : it.name === "connections_in_use" ? " in use" : it.name === "connections_maximum" ? " allowed" : "";
+  if (it.unit === "bytes") {
+    const step = value >= 1024 ** 3 ? 3 : value >= 1024 ** 2 ? 2 : value >= 1024 ? 1 : 0;
+    return `${short(value / 1024 ** step)} ${["bytes", "KB", "MB", "GB"][step]}${after}`;
+  }
+  if (it.unit === "percent") return `${short(value)}%`;
+  if (it.unit === "connections") return `${short(value)}${after}`;
+  return `${short(value)} ${it.unit === "seconds" ? "s" : it.unit}${after}`;
 }
 
 /** The fix in a few words. */
@@ -135,6 +180,7 @@ const TOOLS: Record<string, string> = {
   get_activity: "Looked at old transactions and what sessions wait for",
   get_memory_use: "Read the memory settings",
   get_connections: "Counted the connections",
+  get_health: "Measured storage, latency, lag and connections",
   find_blockers: "Checked who is waiting for a lock",
   get_index_usage: "Read the tables and their indexes",
   get_replication_status: "Checked the standby copy",

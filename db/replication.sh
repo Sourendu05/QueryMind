@@ -11,6 +11,7 @@ fi
 psql -q -v ON_ERROR_STOP=1 -U postgres -d postgres -v pw="$REPLICATION_PASSWORD" <<'SQL'
 SELECT 'CREATE ROLE sp08_replica LOGIN REPLICATION'
  WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'sp08_replica') \gexec
+SET pg_stat_statements.track_utility = off;  -- it would keep the password's text
 ALTER ROLE sp08_replica PASSWORD :'pw';
 SQL
 

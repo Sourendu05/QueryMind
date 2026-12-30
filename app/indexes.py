@@ -88,6 +88,9 @@ def database_problem(spec: IndexSpec) -> str | None:
             " CROSS JOIN LATERAL unnest(x.indkey) WITH ORDINALITY AS k(number, position)"
             " JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.number"
             " WHERE t.relname = %s AND t.relnamespace = 'public'::regnamespace"
+            # Only plain indexes count: one with a WHERE or on lower(name) cannot do this job,
+            # and INCLUDE columns cannot be searched.
+            " AND x.indpred IS NULL AND x.indexprs IS NULL AND k.position <= x.indnkeyatts"
             " GROUP BY i.relname", (spec.table,)).fetchall()
 
     if not known:

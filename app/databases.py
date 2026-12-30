@@ -8,7 +8,7 @@ from psycopg.rows import dict_row
 
 from app import modes
 from app.config import get_other_databases
-from app.db import LAB, LOGINS, NotConfigured, connect, using
+from app.db import LAB, LOGINS, NotConfigured, connect, explain_failure, using
 
 MIN_VERSION = 140000   # PostgreSQL 14: older versions lack what the tools ask for
 PLAN_VERSION = 160000  # PostgreSQL 16: planning a stored query without its values
@@ -70,11 +70,10 @@ def check(name: str) -> dict:
     row = {"name": name, "can_change": modes.can_change(name),
            "connected": False, "ms": None, "problem": None, "warnings": [],
            "sql_box": modes.has_reader(name)}
-    start = time.perf_counter()
     try:
         with using(name), connect("monitor", autocommit=True, retries=0,
                                   timeout=CONNECT_SECONDS) as conn:
-            row["ms"] = round((time.perf_counter() - start) * 1000, 1)
+            row["ms"] = conn.open_ms
             cursor = conn.cursor(row_factory=dict_row)
             row |= cursor.execute(DETAILS).fetchone()
             row["query_statistics"] = _statistics_work(conn)
@@ -86,8 +85,7 @@ def check(name: str) -> dict:
     except NotConfigured as problem:
         row["problem"] = str(problem)
     except psycopg.Error as error:
-        # Only the kind of error: the message can name hosts and users.
-        row["problem"] = f"cannot connect ({type(error).__name__})"
+        row["problem"] = explain_failure(error)
     return row
 
 
