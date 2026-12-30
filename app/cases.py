@@ -3,6 +3,7 @@
 import json
 import logging
 import sys
+import threading
 import uuid
 from contextlib import contextmanager
 
@@ -11,14 +12,19 @@ from langgraph.checkpoint.postgres import PostgresSaver
 from langgraph.types import Command
 from psycopg.rows import dict_row
 
-from app import actions, agents, executor, modes
-from app.audit import set_status
+from app import actions, agents, executor, modes, running, testquery
+from app.audit import audit, set_status
 from app.db import LAB, NotConfigured, connect
-from app.redact import clean_text
+from app.queries import OWN
+from app.redact import clean_text, remove_literals
 from app.tables import create_tables
 
 # A younger case may still be moving through its steps in another thread.
 SETTLE_AFTER_SECONDS = 30
+
+# In every list and total: not the cases of the first versions, which saved no question, and
+# not those a person deleted. A deleted case is only hidden, so its audit lines still fit.
+LISTED = "question IS NOT NULL AND hidden_at IS NULL"
 
 # Asked when an approved index did not help: investigate once more, with that fact.
 FOLLOW_UP = ("An index was created for this problem, but the query did not get fast enough. "
@@ -45,42 +51,102 @@ def _config(case_id: str) -> dict:
 def get_case(case_id: str) -> dict:
     """The saved case, or an empty dictionary if there is none."""
     with workflow() as graph:
-        return graph.get_state(_config(case_id)).values
+        saved = graph.get_state(_config(case_id)).values
+    return saved or _just_opened(case_id)
+
+
+def _just_opened(case_id: str) -> dict:
+    """A case whose workflow has not saved its first step yet."""
+    with connect("agent") as conn:
+        cursor = conn.cursor(row_factory=dict_row)
+        return cursor.execute("SELECT id AS case_id, database, question, status FROM cases"
+                              " WHERE id = %s", (case_id,)).fetchone() or {}
 
 
 def start_case(question: str, source: str = "person", signal: str | None = None,
                parent_id: str | None = None, database: str = LAB,
-               may_act: bool = False) -> dict:
+               may_act: bool = False, typed_sql: str | None = None) -> dict:
     """Investigate a symptom. Stops at the end, or where a human must answer.
 
     may_act: a permission given in advance may answer instead of a person. A viewer's
     question never does this, because a viewer may not approve anything.
     """
+    start = open_case(question, source, signal, parent_id, database, typed_sql)
+    return run_case(start, may_act)
+
+
+def open_case(question: str, source: str = "person", signal: str | None = None,
+              parent_id: str | None = None, database: str = LAB,
+              typed_sql: str | None = None) -> dict:
+    """Save a new case. Nothing is investigated yet. typed_sql: from testquery.prepare."""
     case_id = str(uuid.uuid4())
+    testquery.save(case_id, question, typed_sql)
     question = clean_text(question)
-    set_status(case_id, "received", {"question": question, "source": source,
-                                      "database": database})
+    detail = {"question": question, "source": source, "database": database}
+    if typed_sql:
+        detail["pasted_query"] = remove_literals(typed_sql)[:500]
+    set_status(case_id, "received", detail)
     with connect("agent") as conn:  # for the list of cases; updated_at is left alone
         conn.execute(
             "UPDATE cases SET question = %s, source = %s, signal = %s, parent_id = %s,"
             " database = %s WHERE id = %s",
             (question, source, signal, parent_id, database, case_id))
-    start = {"case_id": case_id, "database": database, "question": question,
-             "status": "received", "facts": {}}
-    with workflow() as graph:
+    return {"case_id": case_id, "database": database, "question": question,
+            "status": "received", "facts": {}}
+
+
+def run_case(start: dict, may_act: bool = False) -> dict:
+    """Investigate a case that open_case saved."""
+    case_id = start["case_id"]
+    with running.working(case_id, can_stop=True), workflow() as graph:
         try:
             graph.invoke(start, _config(case_id))
         except Exception as error:
             _close_stuck_case(graph, case_id, f"the run failed ({type(error).__name__})")
         case = graph.get_state(_config(case_id)).values
-    return _answer_by_permission(case) if may_act else case
+        return _answer_by_permission(case) if may_act else case
+
+
+def in_background(case_id: str, work, *arguments, can_stop: bool = False) -> None:
+    """Do the slow part of a case in a thread, so the web page gets its answer at once."""
+    def run():
+        try:
+            work(*arguments)
+        except Exception as error:
+            logging.warning("case %s: %s", case_id[:8], type(error).__name__)
+            _close_unfinished_cases(f"the run failed ({type(error).__name__})", case_id)
+        finally:
+            running.end(case_id)
+
+    running.begin(case_id, can_stop)  # before the reply, so the page never sees an idle case
+    threading.Thread(target=run, daemon=True).start()
+
+
+EXPIRES_AT = ("CASE WHEN status = 'awaiting_approval'"
+              " THEN updated_at + make_interval(mins => %(minutes)s) END")
+
+
+def live(case_id: str) -> dict:
+    """What the saved workflow does not know while a step is still running."""
+    # Read before the status, so "finished" is never too early.
+    now = {"working": running.is_working(case_id), "stopping": running.is_stopping(case_id)}
+    with connect("agent") as conn:
+        cursor = conn.cursor(row_factory=dict_row)
+        row = cursor.execute(
+            f"SELECT status, source, created_at, {EXPIRES_AT} AS expires_at"
+            " FROM cases WHERE id = %(id)s",
+            {"id": case_id, "minutes": executor.APPROVAL_MINUTES}).fetchone()
+    return (row or {}) | now
 
 
 def _answer_by_permission(case: dict) -> dict:
     """Continue without a person, if the approver allowed this kind of fix in advance."""
     if case.get("status") != "awaiting_approval":
         return case
-    kind = case["decision"]["proposal"]["action"]
+    proposal = case["decision"]["proposal"]
+    if proposal.get("handle") == OWN:  # a person must first see which query proves it
+        return case
+    kind = proposal["action"]
     permission = modes.permission_for(agents.database_of(case), kind)
     if not permission:
         return case
@@ -93,23 +159,83 @@ def list_cases(limit: int = 20, database: str | None = None) -> list[dict]:
         cursor = conn.cursor(row_factory=dict_row)
         return cursor.execute(
             "SELECT id AS case_id, database, status, question, source, parent_id, created_at,"
+            f" {EXPIRES_AT} AS expires_at,"
             " EXISTS (SELECT FROM approvals a WHERE a.case_id = cases.id"
-            "   AND a.permission_id IS NOT NULL) AS automatic"
-            " FROM cases WHERE question IS NOT NULL"
+            "   AND a.permission_id IS NOT NULL) AS automatic,"
+            " EXISTS (SELECT FROM audit_log l WHERE l.case_id = cases.id"
+            "   AND l.event = 'case:stop_asked') AS stopped,"
+            " EXISTS (SELECT FROM approvals a WHERE a.case_id = cases.id"
+            "   AND a.decision = 'rejected') AS rejected"
+            f" FROM cases WHERE {LISTED}"
             " AND (%(database)s::text IS NULL OR database = %(database)s)"
-            " ORDER BY created_at DESC LIMIT %(limit)s",
-            {"database": database, "limit": limit}).fetchall()
+            " ORDER BY created_at DESC, id LIMIT %(limit)s",
+            {"database": database, "limit": limit,
+             "minutes": executor.APPROVAL_MINUTES}).fetchall()
 
 
 def follow_up_of(case_id: str) -> str | None:
     with connect("agent") as conn:
-        row = conn.execute("SELECT id FROM cases WHERE parent_id = %s LIMIT 1",
+        row = conn.execute("SELECT id FROM cases WHERE parent_id = %s"
+                           " AND hidden_at IS NULL LIMIT 1",
                            (case_id,)).fetchone()
     return row[0] if row else None
 
 
+# --- deleting from the list ---------------------------------------------------------
+
+def is_deleted(case_id: str) -> bool:
+    with connect("agent") as conn:
+        row = conn.execute("SELECT hidden_at IS NOT NULL FROM cases WHERE id = %s",
+                           (case_id,)).fetchone()
+    return bool(row and row[0])
+
+
+def delete_case(case_id: str) -> None:
+    """Hide a case. Raises LookupError or Conflict. Nothing is erased.
+
+    The row stays: the watcher counts it, so it does not open the same problem again.
+    """
+    if is_deleted(case_id) or not (case := get_case(case_id)):
+        raise LookupError("unknown case")
+    if running.is_working(case_id):
+        raise executor.Conflict("the case is still being worked on")
+    if live(case_id)["status"] == "awaiting_approval":
+        if (case.get("decision") or {}).get("proposal"):
+            answer_case(case_id, "rejected")
+        else:  # from an older version, which cannot be answered any more
+            with workflow() as graph:
+                _close_stuck_case(graph, case_id, "deleted by a person")
+    with connect("agent") as conn:
+        hidden = conn.execute("UPDATE cases SET hidden_at = now() WHERE id = %s"
+                              " AND hidden_at IS NULL AND status IN ('completed', 'escalated')"
+                              " RETURNING id", (case_id,)).fetchone()
+    if not hidden:
+        raise executor.Conflict("the case is not finished yet")
+    testquery.forget(case_id)  # the values are of no use any more
+    audit(case_id, "case:deleted", actor="approver")
+
+
+def finished_cases(database: str) -> list[str]:
+    """Every listed case with nothing left to do. A suggestion too old to approve counts."""
+    with connect("agent") as conn:
+        rows = conn.execute(
+            f"SELECT id FROM cases WHERE {LISTED} AND database = %(database)s"
+            " AND (status IN ('completed', 'escalated')"
+            f"  OR {EXPIRES_AT} <= now())",
+            {"database": database, "minutes": executor.APPROVAL_MINUTES}).fetchall()
+    return [row[0] for row in rows]
+
+
+# --- the answer of a person ------------------------------------------------------------
+
 def answer_case(case_id: str, decision: str, permission_id: str | None = None) -> dict:
     """A human (or a permission) approves or rejects. Raises LookupError or Conflict."""
+    save_answer(case_id, decision, permission_id)
+    return carry_out(case_id, decision)
+
+
+def save_answer(case_id: str, decision: str, permission_id: str | None = None) -> None:
+    """Store the answer, or raise. Only one answer per case can ever be stored."""
     with workflow() as graph:
         saved = graph.get_state(_config(case_id))
         if not saved.values:
@@ -120,17 +246,21 @@ def answer_case(case_id: str, decision: str, permission_id: str | None = None) -
         if not proposal:
             raise executor.Conflict("this case is from an older version; investigate again")
 
-        # Saved first: only one answer per case can ever be stored.
         database = agents.database_of(saved.values)
         executor.save_answer(case_id, decision, actions.action_of(proposal, database),
                              saved.values["sql_hash"], database, permission_id)
-        try:
-            graph.invoke(Command(resume={"decision": decision}), _config(case_id))
-        except Exception as error:
-            _close_stuck_case(graph, case_id, f"the run failed ({type(error).__name__})")
-        case = graph.get_state(_config(case_id)).values
 
-    _after_a_change(case)
+
+def carry_out(case_id: str, decision: str) -> dict:
+    """Continue the workflow with an answer that save_answer stored."""
+    with running.working(case_id):
+        with workflow() as graph:
+            try:
+                graph.invoke(Command(resume={"decision": decision}), _config(case_id))
+            except Exception as error:
+                _close_stuck_case(graph, case_id, f"the run failed ({type(error).__name__})")
+            case = graph.get_state(_config(case_id)).values
+        _after_a_change(case)
     return case
 
 
@@ -160,6 +290,8 @@ def settle_measurements() -> int:
                             (LAB, SETTLE_AFTER_SECONDS)).fetchall()
     finished = 0
     for (case_id,) in rows:
+        if running.is_working(case_id):  # its own test query is being timed right now
+            continue
         try:
             finished += _settle(case_id)
         except (psycopg.Error, NotConfigured) as error:  # unreachable now; try again later
@@ -168,7 +300,7 @@ def settle_measurements() -> int:
 
 
 def _settle(case_id: str) -> int:
-    with workflow() as graph:
+    with running.working(case_id), workflow() as graph:
         saved = graph.get_state(_config(case_id))
         if saved.next != ("verify",):
             return 0
@@ -197,8 +329,10 @@ def _rethink_if_it_did_not_help(case: dict) -> None:
         row = conn.execute("SELECT parent_id FROM cases WHERE id = %s",
                            (case["case_id"],)).fetchone()
     if row and row[0] is None:  # a follow-up never opens another one
-        start_case(FOLLOW_UP + case["question"], source="follow-up",
-                   parent_id=case["case_id"], database=agents.database_of(case))
+        private = testquery.load(case["case_id"])
+        start_case(FOLLOW_UP + private.get("question", case["question"]), source="follow-up",
+                   parent_id=case["case_id"], database=agents.database_of(case),
+                   typed_sql=private["sql"] if private.get("typed") else None)
 
 
 def _close_stuck_case(graph, case_id: str, why: str) -> None:
@@ -223,18 +357,23 @@ def _close_stuck_case(graph, case_id: str, why: str) -> None:
 
 def recover_unfinished_cases() -> int:
     """Run when the API starts: close cases that a restart interrupted."""
+    return _close_unfinished_cases("the API restarted before the case finished")
+
+
+def _close_unfinished_cases(why: str, only: str | None = None) -> int:
+    """Close every case that stopped half way, or only this one."""
     with connect("agent") as conn:
         rows = conn.execute(
-            "SELECT id FROM cases WHERE status IN"
+            "SELECT id FROM cases WHERE (%s::text IS NULL OR id = %s) AND (status IN"
             " ('received', 'investigating', 'proposed', 'executing')"
             # Outside the lab a case can wait hours for real runs of its query.
             " OR (status = 'verifying' AND database = %s)"
             # Answered but never continued. Unanswered cases keep waiting.
-            " OR (status = 'awaiting_approval' AND id IN (SELECT case_id FROM approvals))",
-            (LAB,)).fetchall()
+            " OR (status = 'awaiting_approval' AND id IN (SELECT case_id FROM approvals)))",
+            (only, only, LAB)).fetchall()
     with workflow() as graph:
         for (case_id,) in rows:
-            _close_stuck_case(graph, case_id, "the API restarted before the case finished")
+            _close_stuck_case(graph, case_id, why)
     return len(rows)
 
 
@@ -246,8 +385,15 @@ def case_view(case: dict) -> dict:
         view[key] = case.get(key)
     view["database"] = agents.database_of(case)
     for key in ("trace", "blockers", "plan", "execution_ms", "query_stats", "tables",
-                "indexes", "connections", "replication", "runbooks", "dry_run"):
+                "indexes", "connections", "replication", "runbooks", "dry_run", "own_query",
+                "assumed",
+                "activity", "memory"):
         view[key] = facts.get(key)
+    # The steps name a query by its handle; a person wants to read the query itself.
+    view["queries"] = {row["handle"]: row["query"] for row in facts.get("top_queries") or []
+                       if "handle" in row}
+    if view["own_query"]:
+        view["queries"][OWN] = view["own_query"]
     # The exact SQL a human is asked to approve. None when nothing may be approved.
     proposal = (case.get("decision") or {}).get("proposal")
     view["proposal"] = None

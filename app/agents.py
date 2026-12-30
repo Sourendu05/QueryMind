@@ -23,15 +23,17 @@ from langgraph.types import interrupt
 from mcp import Client
 from pydantic import ValidationError
 
-from app import actions, executor, indexes, llm, modes
+from app import actions, executor, indexes, llm, modes, running, testquery
 from app.audit import audit, record_tool, set_status
 from app.db import LAB, NotConfigured, using
 from app.mcp_server import server
 from app.policy import Diagnosis, decide, next_steps
+from app.queries import OWN
 
-MAX_TOOL_CALLS = 8
-MAX_SECONDS = 100  # then it must answer; the web page gives up after 180
+MAX_TOOL_CALLS = 10  # also named in llm.SYSTEM_PROMPT
+MAX_SECONDS = 100  # then it must answer; a request that waits is cut off after 180
 MAX_RESULT_CHARS = 6000  # of one tool result shown to the model
+STOPPED = "stopped by a person"  # the page looks for these words
 
 
 class State(TypedDict, total=False):
@@ -77,8 +79,9 @@ def call_tool(name: str, arguments: dict | None = None, case_id: str | None = No
         result = {"status": "rejected", "reason": "unknown tool or wrong arguments",
                   "data": None}
     duration_ms = round((time.perf_counter() - start) * 1000, 3)
-    record_tool(name, arguments, result["status"], result["reason"], duration_ms, case_id,
-                database)
+    # A form is long and nested: the log names the query, and the case shows what was built.
+    noted = {"handle": OWN} if name == "make_test_query" else arguments
+    record_tool(name, noted, result["status"], result["reason"], duration_ms, case_id, database)
     return result
 
 
@@ -105,6 +108,7 @@ def database_of(case: dict) -> str:
 
 def use(state: State, name: str, arguments: dict, by: str) -> dict:
     """Call a tool, note the step, and keep what it reported."""
+    running.check()  # a person may have stopped the case
     facts = state["facts"]
     result = call_tool(name, arguments, state["case_id"], database_of(state))
     facts.setdefault("trace", []).append(
@@ -127,13 +131,23 @@ def use(state: State, name: str, arguments: dict, by: str) -> dict:
     data = result["data"]
     if name == "get_top_queries":
         facts["top_queries"] = data
-    elif name == "explain_query":
+    elif name in ("explain_query", "make_test_query"):
         facts["plan"] = flatten(data["plan"]["Plan"])
         facts["execution_ms"] = data["plan"].get("Execution Time")
+        if name == "make_test_query":
+            facts["assumed"] = [f"Assumed, not in the question: {text}" for text in data["assumed"]]
+            facts["assumed"] += [f"{value} of the question is not part of the test query"
+                                 for value in data["values_not_used"]]
+        if data["handle"] == OWN:
+            facts["own_query"], facts["cannot_prove"] = data["query"], data["cannot_prove"]
     elif name == "get_index_usage":
         facts["tables"], facts["indexes"] = data["tables"], data["indexes"]
     elif name == "get_connections":
         facts["connections"] = data
+    elif name == "get_activity":
+        facts["activity"] = data
+    elif name == "get_memory_use":
+        facts["memory"] = data
     elif name == "find_blockers":
         facts["blockers"] = data
     elif name == "search_runbooks":
@@ -144,27 +158,27 @@ def use(state: State, name: str, arguments: dict, by: str) -> dict:
 
 # --- the agent ----------------------------------------------------------------
 
-def investigate(state: State) -> State:
-    """The model looks around with the tools it chooses, then gives its diagnosis."""
-    case_id = state["case_id"]
-    set_status(case_id, "investigating")
-    facts = state["facts"]
+def _look_around(state: State, spent: dict) -> Diagnosis | None:
+    """The model chooses tools until it has an answer. Raises Stopped if a person stops it."""
+    case_id, facts = state["case_id"], state["facts"]
     tools = asyncio.run(_list_through_mcp())
-    messages = [SystemMessage(llm.SYSTEM_PROMPT), HumanMessage(state["question"])]
-    spent = {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
+    messages = [SystemMessage(llm.SYSTEM_PROMPT), 
+                HumanMessage(testquery.for_model(case_id, state["question"]))]
     deadline = time.monotonic() + MAX_SECONDS
     calls = 0
-    diagnosis = None
 
     for turn in range(MAX_TOOL_CALLS + 1):
         finish_only = (calls >= MAX_TOOL_CALLS or turn == MAX_TOOL_CALLS
                        or time.monotonic() > deadline)
+        running.check()
         try:
             reply = llm.next_step(messages, tools, finish_only, deadline)
+        except running.Stopped:
+            raise
         except Exception as error:
             # Only the error type: messages can contain request details.
             note_missing(facts, f"model: {type(error).__name__}")
-            break
+            return None
         used = llm.usage_of(reply)
         audit(case_id, "model_call", used)  # first: it cost money either way
         for key in spent:
@@ -172,18 +186,19 @@ def investigate(state: State) -> State:
             unknown = used.get(key) is None or spent[key] is None
             spent[key] = None if unknown else spent[key] + used[key]
         spent["model"] = used["model"]
+        running.check()  # stopped while the model was thinking: its answer is not used
         messages.append(reply)
 
         finish = next((c for c in reply.tool_calls if c["name"] == "Diagnosis"), None)
         if finish:
             try:
-                diagnosis = Diagnosis(**finish["args"])
+                return Diagnosis(**finish["args"])
             except ValidationError:
                 note_missing(facts, "model: the reply could not be read")
-            break
+                return None
         if not reply.tool_calls:
             note_missing(facts, "model: the reply could not be read")
-            break
+            return None
 
         for call in reply.tool_calls:
             if calls < MAX_TOOL_CALLS:
@@ -194,8 +209,19 @@ def investigate(state: State) -> State:
             text = json.dumps(result, default=str)[:MAX_RESULT_CHARS]
             messages.append(ToolMessage(content=text, tool_call_id=call["id"],
                                         name=call["name"]))
-    else:
-        note_missing(facts, "model: no answer within the limit")
+    note_missing(facts, "model: no answer within the limit")
+    return None
+
+
+def investigate(state: State) -> State:
+    """The model looks around with the tools it chooses, then gives its diagnosis."""
+    set_status(state["case_id"], "investigating")
+    facts = state["facts"]
+    spent = {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
+    try:
+        diagnosis = _look_around(state, spent)
+    except running.Stopped:
+        diagnosis = None  # validation closes the case and says why
 
     if diagnosis:
         answer = diagnosis.model_dump()
@@ -215,13 +241,21 @@ def investigate(state: State) -> State:
 
 def optimization(state: State) -> State:
     """Check the answer against facts collected by code, not chosen by the model."""
+    try:
+        _collect_proof(state)
+    except running.Stopped:
+        pass  # validation closes the case and says why
+    return {"facts": state["facts"]}
+
+
+def _collect_proof(state: State) -> None:
     facts = state["facts"]
     facts["blockers"] = []
     use(state, "find_blockers", {}, by="lock check")
     use(state, "get_replication_status", {}, by="replication check")
     diagnosis = state["diagnosis"]
     if not diagnosis:
-        return {"facts": facts}
+        return
 
     # Only what belongs to the query the answer is about.
     facts["query_stats"], facts["plan"], facts["execution_ms"] = [], [], None
@@ -229,10 +263,14 @@ def optimization(state: State) -> State:
     use(state, "get_index_usage", {}, by="optimization check")
     if diagnosis["diagnosis"] == "resource_pressure":
         use(state, "get_connections", {}, by="resource check")
+        use(state, "get_activity", {}, by="resource check")
 
     handle = diagnosis.get("query_handle")
     facts["query_stats"] = [row for row in facts.get("top_queries", [])
                             if row["handle"] == handle]
+    if handle == OWN and facts.get("own_query"):
+        facts["query_stats"] = [{"handle": OWN, "query_id": None, "query": facts["own_query"]}]
+        facts["cannot_prove"] = "the test query could not be run again"  # until it is
     if diagnosis["diagnosis"] == "slow_query" and facts["query_stats"]:
         use(state, "explain_query", {"handle": handle}, by="query check")
         if diagnosis.get("table") and diagnosis.get("columns"):
@@ -243,7 +281,6 @@ def optimization(state: State) -> State:
                 facts["dry_run"] = result["data"]
             else:
                 facts["dry_run_problem"] = result["reason"]
-    return {"facts": facts}
 
 
 def _only_if_possible(decision: dict, database: str) -> dict:
@@ -263,7 +300,7 @@ def _only_if_possible(decision: dict, database: str) -> dict:
                        "next_steps": [f"A person can test and run: {action.sql};"]}
 
 
-def validation(state: State) -> State:
+def _decide(state: State) -> dict:
     if state["diagnosis"] is None:
         decision = {"status": "escalated", "reasons": state["facts"].get("missing", []),
                     "proposal": None, "next_steps": next_steps(state["facts"])}
@@ -272,14 +309,26 @@ def validation(state: State) -> State:
                               if name in Diagnosis.model_fields})
         database = database_of(state)
         facts = state["facts"] | {"question": state["question"], "lab": database == LAB,
-                                  "allowed": modes.allowed(database)}
+                                  "allowed": modes.allowed(database),
+                                  "typed": testquery.load(state["case_id"]).get("typed")}
         decision = _only_if_possible(decide(answer, facts).model_dump(), database)
+    return decision
+
+
+def validation(state: State) -> State:
+    decision = _decide(state)
+    stopped = running.decide(state["case_id"])  # from here on nobody can stop it
+    if stopped:
+        decision = {"status": "escalated", "reasons": [STOPPED], "proposal": None,
+                    "next_steps": []}
 
     if decision["status"] == "awaiting_approval":
         set_status(state["case_id"], "proposed", decision)
     set_status(state["case_id"], decision["status"], decision)
 
     changes = {"decision": decision, "status": decision["status"]}
+    if stopped:
+        changes["diagnosis"] = None  # what the model said until then is not an answer
     if decision["proposal"]:
         action = actions.action_of(decision["proposal"], database_of(state))
         changes["sql_hash"] = executor.sql_hash(action, database_of(state))
@@ -310,8 +359,8 @@ def execute(state: State) -> State:
 
 def verify(state: State) -> State:
     proposal, database = state["decision"]["proposal"], database_of(state)
-    if database == LAB:
-        result = executor.verify(proposal["test_query"], state["execution"])
+    if database == LAB or proposal.get("handle") == OWN:
+        result = executor.verify(state["case_id"], proposal, state["execution"], database)
     elif proposal["action"] == "create_index":
         # Stops here, saved, until the application has run its query a few more times.
         # app/watcher.py looks regularly and continues with the measured result.

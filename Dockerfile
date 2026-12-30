@@ -1,4 +1,4 @@
-# One image for the api, ui and tests containers.
+# One image for the api and tests containers. The web page has its own, in ui/.
 FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app

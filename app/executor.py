@@ -1,19 +1,22 @@
 """The only code that changes a database. It runs one checked fix, once, after approval.
 
 The approval comes from a person, or from a permission a person gave in advance
-(app/modes.py). On the lab an approved test query proves the result. On other databases the
-proof is the table's own numbers, or the real run times of the query afterwards.
+(app/modes.py). A test query proves the result of an index: it is timed before and after. On
+other databases the proof can also be the table's own numbers, or the real run times of the
+application's query afterwards.
 """
 
 import hashlib
+import math
 import time
 
 import psycopg
 
-from app import actions, indexes, modes
+from app import actions, indexes, modes, testquery
 from app.audit import audit
-from app.benchmark import run_benchmark
+from app.benchmark import BenchmarkResult, run_benchmark
 from app.db import LAB, NotConfigured, connect, using
+from app.queries import OWN
 
 APPROVAL_MINUTES = 10
 MIN_IMPROVEMENT = 0.20  # 20% faster
@@ -96,6 +99,12 @@ def _refused(case_id: str, reason: str, failed: bool = False) -> dict:
     return {"executed": False, "reason": reason, "failed": failed}
 
 
+def _measure(case_id: str, proposal: dict) -> BenchmarkResult:
+    if proposal.get("handle") == OWN:
+        return testquery.measure(case_id)
+    return run_benchmark(proposal["test_query"])
+
+
 def execute(case_id: str, proposal: dict, proposed_hash: str, database: str = LAB) -> dict:
     """Measure, check everything again, then run the statement. Never retried."""
     if database != LAB:
@@ -105,7 +114,10 @@ def execute(case_id: str, proposal: dict, proposed_hash: str, database: str = LA
         spec = actions.action_of(proposal)  # checks the table and column names again
         if proposed_hash != sql_hash(spec, database):
             return _refused(case_id, "the SQL changed since it was proposed")
-        before = run_benchmark(proposal["test_query"])
+        before = _measure(case_id, proposal)
+        if before.result_hash is None:
+            return _refused(case_id, "the results of the test query change by themselves, so "
+                                     "nothing could be proved")
         if index_exists(spec.name):
             return _refused(case_id, "the index already exists")
         problem = indexes.database_problem(spec)
@@ -140,7 +152,11 @@ def _execute_elsewhere(case_id: str, proposal: dict, proposed_hash: str,
         busy = actions.too_busy()
         if busy:
             return _refused(case_id, f"not now: {busy}")
-        before = numbers(proposal)
+        own = proposal.get("handle") == OWN
+        if own and testquery.why_not_run():  # asked again: it may have been switched off
+            return _refused(case_id, testquery.SWITCHED_OFF)
+        before = (_measure(case_id, proposal).model_dump(exclude={"timings_ms"}) if own
+                  else numbers(proposal))
         if not claim(case_id, action, database):  # the last check before the change
             return _refused(case_id, "no valid, unused, unexpired approval, or the daily "
                                      "limit of automatic fixes is reached")
@@ -152,7 +168,7 @@ def _execute_elsewhere(case_id: str, proposal: dict, proposed_hash: str,
         with connect("change", autocommit=True, retries=0) as conn:
             conn.execute(action.sql)
         # Count new runs from here: the ones made while the index was built were still slow.
-        start = numbers(proposal) if action.kind == "create_index" else None
+        start = numbers(proposal) if action.kind == "create_index" and not own else None
     except psycopg.Error as error:
         left = what_remains(proposal, database)
         return _refused(case_id, f"failed: {type(error).__name__}. {left}", failed=True)
@@ -195,29 +211,33 @@ def index_is_valid(name: str) -> bool:
 
 def judge(before_ms: float, after_ms: float, same_results: bool) -> tuple[bool, float, str]:
     """The pass rule. Returns: passed, percent faster, and what was wrong."""
-    improvement = (before_ms - after_ms) / before_ms
+    improvement = (before_ms - after_ms) / max(before_ms, 0.001)
     problem = ""
     if not same_results:
         problem = "results differ"
     elif improvement < MIN_IMPROVEMENT:
         problem = "less than 20% faster"
-    return not problem, round(improvement * 100, 1), problem
+    # Rounded down: 99.97% must not become "100% faster".
+    return not problem, math.floor(improvement * 1000) / 10, problem
 
 
-def verify(test_query: str, execution: dict) -> dict:
+def verify(case_id: str, proposal: dict, execution: dict, database: str = LAB) -> dict:
     """Measure again and compare. Nothing is ever rolled back here."""
     kept = "The index is still there; only a human removes it."
     result = dict(execution)
     try:
-        after = run_benchmark(test_query)
-    except (psycopg.Error, RuntimeError) as error:
+        with using(database):
+            after = _measure(case_id, proposal)
+    except (psycopg.Error, NotConfigured, RuntimeError, ValueError) as error:
         result["passed"] = False
         result["reason"] = f"could not measure: {type(error).__name__}. {kept}"
         return result
 
     before = execution["before"]
-    same = before["result_hash"] == after.result_hash
-    passed, percent, problem = judge(before["median_ms"], after.median_ms, same)
+    same = before["result_hash"] is not None and before["result_hash"] == after.result_hash
+    if not same and database != LAB:
+        same = None  # the application keeps writing there, so this proves nothing
+    passed, percent, problem = judge(before["median_ms"], after.median_ms, same is not False)
 
     result["after"] = after.model_dump(exclude={"timings_ms"})
     result["improvement_percent"] = percent

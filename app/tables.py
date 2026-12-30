@@ -31,7 +31,15 @@ def create_tables() -> None:
              ADD COLUMN IF NOT EXISTS signal text,
              ADD COLUMN IF NOT EXISTS parent_id text,
              ADD COLUMN IF NOT EXISTS database text NOT NULL DEFAULT 'shopdb',
-             ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now()""",
+             ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now(),
+             ADD COLUMN IF NOT EXISTS hidden_at timestamptz""",  # deleted from the list
+        # The real question and test query of a case, with their values (app/testquery.py).
+        # Never shown to the model or a person. Erased when the case is deleted.
+        """CREATE TABLE IF NOT EXISTS case_private (
+             case_id text PRIMARY KEY,
+             question text NOT NULL,
+             sql text,
+             typed boolean NOT NULL)""",
         # case_id is the primary key: one answer per case, so it is used only once.
         """CREATE TABLE IF NOT EXISTS approvals (
              case_id text PRIMARY KEY,
@@ -58,6 +66,9 @@ def create_tables() -> None:
              permission_id text,
              note text,
              changed_at timestamptz NOT NULL DEFAULT now())""",
+        # May a case's own test query be run there, or only planned?
+        """ALTER TABLE modes
+             ADD COLUMN IF NOT EXISTS test_queries boolean NOT NULL DEFAULT false""",
         # How long each tool took, and whether it failed.
         """CREATE TABLE IF NOT EXISTS tool_metrics (
              id bigserial PRIMARY KEY,

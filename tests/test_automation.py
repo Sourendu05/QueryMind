@@ -13,7 +13,6 @@ from app.policy import Diagnosis, decide
 from app.queries import QUERIES
 from tests.helpers import APPROVER, VIEWER, approve, audit_lines, client
 from tests.test_databases import ask, model_that_proposes_an_index, others  # noqa: F401
-from tests.test_dashboard import click, local_api, open_page, sign_in  # noqa: F401
 
 ANALYZE = {"action": "analyze", "table": "customers"}
 INDEX = "qm_idx_orders_customer_id_created_at_id"
@@ -326,15 +325,3 @@ def test_what_the_watcher_calls_neglected():
              "indexes": [{"table": "big", "index": "i", "valid": False},
                          {"table": "big", "index": "i_ccnew", "valid": False}]}
     assert [signal for signal, _ in watcher._neglected(usage)] == ["broken:i", "neglected:big"]
-
-
-# --- the web page ----------------------------------------------------------------------------
-
-def test_auto_can_be_switched_on_and_stopped_on_the_page():
-    page = open_page(sign_in("test-approver"), "Databases")
-    page = next(r for r in page.main.radio if r.key == "mode-copy").set_value("auto").run()
-    page = next(b for b in page.button if b.key == "save-copy").click().run()
-    assert not page.exception and modes.get("copy")["mode"] == "auto"
-    assert "Auto is on" in page.sidebar.warning[0].value
-    page = click(page, "Stop Auto now")
-    assert not page.exception and modes.get("copy")["mode"] == "watch"

@@ -11,11 +11,13 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from app import indexes
-from app.queries import QUERIES
+from app.queries import OWN, QUERIES
 from app.redact import remove_literals
 
 MIN_CHEAPER = 30  # a dry run must lower the planner's cost by at least this percent
-BUSY_CONNECTIONS = 0.7  # "resource pressure" needs this share of the limit in use
+# "resource pressure" needs one of these two.
+BUSY_CONNECTIONS = 0.7  # this share of the limit in use
+OLD_TRANSACTION_SECONDS = 300
 # Words that do not say what is slow. A question made only of these gets no index.
 VAGUE_WORDS = set("""
 a an the is are was be been it its this that there here my our your we you they and or of in
@@ -37,7 +39,7 @@ class Diagnosis(BaseModel):
     runbook_ids: list[str] = Field(default_factory=list,
                                    description="doc_id of each runbook you used.")
     query_handle: str | None = Field(
-        None, description="slow_query only: the handle of the query the user means.")
+        None, description='slow_query only: the handle of the query the user means, or "own".')
     table: str | None = Field(None, description="Only to propose a new index: its table.")
     columns: list[str] = Field(
         default_factory=list,
@@ -53,8 +55,8 @@ class Proposal(BaseModel):
     columns: list[str] = []        # create_index only
     index: str | None = None       # reindex only
     why: str = ""
-    # What measures the effect of an index: an approved test query in the lab, and the
-    # application's own query (its handle) on any other database.
+    # What measures the effect of an index: an approved test query of the lab, the case's
+    # own test query (handle "own"), or the application's query with this handle.
     test_query: str | None = None
     handle: str | None = None
     cost_before: float | None = None
@@ -93,7 +95,8 @@ def decide(answer: Diagnosis, facts: dict) -> Decision:
         advice = _lock_advice(facts.get("blockers") or [])
     elif answer.diagnosis == "slow_query":
         if not facts.get("query_stats"):
-            problems.append("the query it names is not in the statistics")
+            problems.append("the query it names is not in the statistics, and the case has no "
+                            "test query")
         elif not proposes_index:
             problems.append("no index is proposed; a person should look at the query")
         else:
@@ -109,7 +112,8 @@ def decide(answer: Diagnosis, facts: dict) -> Decision:
     elif answer.diagnosis == "resource_pressure":
         usage = facts.get("connections") or {}
         limit = usage.get("max_connections")
-        if not limit or usage.get("in_use", 0) < limit * BUSY_CONNECTIONS:
+        busy = limit and usage.get("in_use", 0) >= limit * BUSY_CONNECTIONS
+        if not busy and not _transaction_advice(facts):
             problems.append("the facts do not show pressure on the server")
     elif answer.diagnosis == "stale_statistics":
         if not _table_advice(facts.get("tables", [])):
@@ -186,8 +190,9 @@ def says_what_is_slow(question: str) -> bool:
 
 def _check_index(answer: Diagnosis, facts: dict) -> tuple[Proposal | None, str, list[str]]:
     """Returns: the proposal, what is wrong with it, and advice for a person."""
+    own = answer.query_handle == OWN
     # Checked by code, so the model cannot argue its way past it.
-    if not says_what_is_slow(facts.get("question", "")):
+    if not facts.get("typed") and not says_what_is_slow(facts.get("question", "")):
         return (None, "the question does not say what is slow; describe what you were doing",
                 [])
     try:
@@ -212,10 +217,18 @@ def _check_index(answer: Diagnosis, facts: dict) -> tuple[Proposal | None, str, 
         if "create_index" not in facts.get("allowed", []):
             return (None, "this app only reads this database, so it offers nothing to approve",
                     advice)
+        if own and facts.get("cannot_prove"):
+            return None, facts["cannot_prove"], advice
         return Proposal(table=spec.table, columns=list(spec.columns),
                         handle=answer.query_handle, why="the dry run makes the query clearly "
                         "cheaper", cost_before=dry_run["cost_before"],
                         cost_after=dry_run["cost_after"]), "", []
+    if own:
+        if facts.get("cannot_prove"):
+            return None, facts["cannot_prove"], advice
+        return Proposal(table=spec.table, columns=list(spec.columns), handle=OWN,
+                        why="the dry run makes the query clearly cheaper",
+                        cost_before=dry_run["cost_before"], cost_after=dry_run["cost_after"]), "", []
     query = QUERIES.get(facts["query_stats"][0]["query_id"])
     if query is None or query.table != spec.table:
         return None, "no approved test query can measure this index", advice
@@ -292,9 +305,10 @@ def next_steps(facts: dict) -> list[str]:
              for index in facts.get("indexes", []) if not index.get("valid", True)]
     steps += _table_advice(facts.get("tables", []))
     steps += _connection_advice(facts.get("connections") or {})
+    steps += _transaction_advice(facts)
     plan = facts.get("plan")
     if plan and not seq_scans(plan) and facts.get("execution_ms") is not None:
-        steps.append(f"The approved query uses an index and took {facts['execution_ms']} ms "
+        steps.append(f"The query uses an index and took {facts['execution_ms']} ms "
                      "in the database. If users still wait, check the network, the application "
                      "and the server's CPU, memory and disk.")
     return steps
@@ -309,6 +323,13 @@ def _table_advice(tables: list[dict]) -> list[str]:
             command = "VACUUM ANALYZE" if need[1] == "vacuum" else "ANALYZE"
             steps.append(f"{name} has {need[2]}. A person can run: {command} {name};")
     return steps
+
+
+def _transaction_advice(facts: dict) -> list[str]:
+    return [f"Session {row['pid']} has had a transaction open for {row['open_seconds']:.0f}s. Ask "
+            "whoever runs it to commit or roll back. Only a person may decide to end a session."
+            for row in (facts.get("activity") or {}).get("long_transactions", [])
+            if row["open_seconds"] >= OLD_TRANSACTION_SECONDS]
 
 
 def _connection_advice(usage: dict) -> list[str]:

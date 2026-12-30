@@ -12,7 +12,6 @@ from app.audit import set_status
 from app.config import get_other_databases, get_settings
 from app.db import NotConfigured, connect, using
 from tests.helpers import APPROVER, Q1_INDEX, VIEWER, audit_lines, client
-from tests.test_dashboard import click, local_api, open_page, sign_in  # noqa: F401
 
 
 @pytest.fixture
@@ -170,7 +169,7 @@ def test_an_approval_for_one_database_is_refused_on_another():
     assert executor.claim(case_id, Q1_INDEX)  # the right database still works
 
 
-# --- the SQL box and the web page ---------------------------------------------------
+# --- the SQL box ----------------------------------------------------------------------
 
 def test_the_sql_box_needs_its_own_login(others, monkeypatch):
     def post(sql):
@@ -186,32 +185,13 @@ def test_the_sql_box_needs_its_own_login(others, monkeypatch):
     assert "5 seconds" in post("SELECT pg_sleep(9)").json()["detail"]
 
 
-def test_choosing_a_database_on_the_page(others):
-    page = click(sign_in("test-approver"), "Investigate")
-    assert page.session_state.case_id
-    choice = page.sidebar.selectbox[0]
-    assert choice.value == "shopdb" and len(choice.options) == 3  # gone and half are missing
-    page = choice.set_value("copy").run()
-    assert "case_id" not in page.session_state
-    assert "gone, half" in " ".join(text.value for text in page.sidebar.caption)
-
-    page = open_page(page, "Demo controls")
-    labels = [button.label for button in page.button]
-    assert "Reset" not in labels and "Run SQL" not in labels  # it has no reader login
-    page = open_page(page, "Databases")
-    assert not page.exception and len(page.success) == 3 and len(page.error) == 2
-
-
 def test_a_broken_connection_never_moves_the_question_to_another_database(others, monkeypatch):
-    page = sign_in("test-approver")
-    page = page.sidebar.selectbox[0].set_value("copy").run()
-    page.text_area[0].input("Finding a customer's orders is slow")
     monkeypatch.setenv("DB_COPY_PORT", "1")
-    del page.session_state["databases"]  # the remembered status is too old
     cases_before = client.get("/cases", headers=VIEWER).json()[:1]
-    page = click(page, "Investigate")
-    assert page.session_state.database == "copy" and "case_id" not in page.session_state
-    assert "copy" in page.error[0].value
+    for wait in ("", "?wait=false"):
+        reply = client.post(f"/cases{wait}", headers=VIEWER, json={
+            "question": "Finding a customer's orders is slow", "database": "copy"})
+        assert reply.status_code == 503 and "copy" in reply.json()["detail"]
     assert client.get("/cases", headers=VIEWER).json()[:1] == cases_before
 
 

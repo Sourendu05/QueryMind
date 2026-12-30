@@ -1,9 +1,12 @@
-"""The approved test queries. Only these are run with EXPLAIN ANALYZE and timed.
+"""The approved test queries of the lab, for the demo buttons and the automated tests.
 
-An index is offered for approval only when one of them can measure its effect.
+An index is offered for approval only when one of these, or the case's own test query
+(app/testquery.py), can measure its effect.
 """
 
 from pydantic import BaseModel
+
+OWN = "own"  # the handle of a case's own test query (app/testquery.py)
 
 
 class Query(BaseModel, frozen=True):  # frozen: cannot be changed while running

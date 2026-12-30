@@ -72,7 +72,7 @@ def _other_login(name: str, role: str) -> dict:
     if role == "reader":
         user, password = other.reader_user, other.reader_password
         if not user:
-            raise NotConfigured("this database has no login for the SQL box")
+            raise NotConfigured("this database has no login for questions about its data")
     if role == "change":
         user, password = other.change_user, other.change_password
         if not user:
@@ -90,7 +90,7 @@ def connect(role: str, autocommit: bool = False, retries: int = MAX_RETRIES,
 
     monitor: read-only checks      change: only app/executor.py and app/actions.py
     app:     lock demo and reset   agent:  the app's own storage
-    reader:  the SQL box
+    reader:  Ask your data
     """
     # The app's own records are always in agentdb, whatever database is looked at.
     name = LAB if role == "agent" else current_database()

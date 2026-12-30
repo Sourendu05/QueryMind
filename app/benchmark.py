@@ -23,8 +23,10 @@ class BenchmarkResult(BaseModel):
     query_id: str
     median_ms: float
     timings_ms: list[float]
+    runs: int
     row_count: int
-    result_hash: str  # same hash before and after a change = same answer
+    # Same hash before and after a change = same answer. None: the data kept changing.
+    result_hash: str | None
 
 
 def run_benchmark(query_id: str) -> BenchmarkResult:
@@ -50,6 +52,7 @@ def run_benchmark(query_id: str) -> BenchmarkResult:
         query_id=query_id,
         median_ms=round(statistics.median(timings), 3),
         timings_ms=timings,
+        runs=RUNS,
         row_count=len(rows),
         result_hash=hashes.pop(),
     )

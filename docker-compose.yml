@@ -122,14 +122,9 @@ services:
       db: { condition: service_healthy }
     restart: unless-stopped
 
+  # The web page: nginx serves it and passes /api/... on to the api container.
   ui:
-    build: .
-    command: streamlit run ui/dashboard.py --server.port 8501 --server.address 0.0.0.0
-    environment:
-      API_URL: http://api:8000
-      STREAMLIT_SERVER_HEADLESS: "true"
-      STREAMLIT_BROWSER_GATHER_USAGE_STATS: "false"
-      STREAMLIT_CLIENT_TOOLBAR_MODE: "viewer"  # hides the developer "Deploy" menu
+    build: ./ui
     ports: ["${UI_BIND:-127.0.0.1:8501}:8501"]
     depends_on: [api]
     restart: unless-stopped
@@ -146,6 +141,58 @@ services:
       GRAFANA_PASSWORD: ""
     depends_on:
       db: { condition: service_healthy }
+
+  # The browser tests click through the real page. It gets its own API, with the offline
+  # model, made-up keys and the test records.
+  test-api:
+    build: .
+    profiles: ["test"]
+    command: sh -c "python -m app.rag ingest && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    env_file: .env
+    environment:
+      DB_HOST: db
+      AGENT_DATABASE: agentdb_test
+      LLM_PROVIDER: fake
+      WATCHER: "off"
+      # shopdb again, as if it were another database, and one that cannot be reached.
+      OTHER_DATABASES: copy,gone
+      DB_COPY_HOST: db
+      DB_COPY_DATABASE: shopdb
+      DB_COPY_USER: sp08_monitor
+      DB_COPY_PASSWORD: ${MONITOR_PASSWORD}
+      DB_COPY_READER_USER: sp08_reader
+      DB_COPY_READER_PASSWORD: ${MONITOR_PASSWORD}
+      DB_COPY_CHANGE_USER: sp08_change
+      DB_COPY_CHANGE_PASSWORD: ${CHANGE_PASSWORD}
+      DB_COPY_SSLMODE: disable
+      DB_GONE_HOST: gone
+      DB_GONE_DATABASE: gone
+      DB_GONE_USER: nobody
+      DB_GONE_PASSWORD: none
+      VIEWER_API_KEY: test-viewer
+      APPROVER_API_KEY: test-approver
+      ADMIN_PASSWORD: ""
+      REPLICATION_PASSWORD: ""
+      GRAFANA_PASSWORD: ""
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 2s
+      retries: 60
+    depends_on:
+      db: { condition: service_healthy }
+
+  test-ui:
+    build: ./ui
+    profiles: ["test"]
+    environment:
+      API_HOST: test-api
+    depends_on:
+      test-api: { condition: service_healthy }
+
+  browser-tests:
+    build: ./ui/tests
+    profiles: ["test"]
+    depends_on: [test-ui]
 
 volumes:
   dbdata:

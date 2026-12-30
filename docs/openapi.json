@@ -16,6 +16,53 @@
     "title": "ChangeRequest",
     "type": "object"
    },
+   "DataQuestion": {
+    "properties": {
+     "database": {
+      "default": "shopdb",
+      "title": "Database",
+      "type": "string"
+     },
+     "question": {
+      "maxLength": 500,
+      "minLength": 3,
+      "title": "Question",
+      "type": "string"
+     }
+    },
+    "required": [
+     "question"
+    ],
+    "title": "DataQuestion",
+    "type": "object"
+   },
+   "DeleteCases": {
+    "description": "Either some cases, or every finished case of one database.",
+    "properties": {
+     "all_finished_of": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "All Finished Of"
+     },
+     "case_ids": {
+      "default": [],
+      "items": {
+       "type": "string"
+      },
+      "maxItems": 500,
+      "title": "Case Ids",
+      "type": "array"
+     }
+    },
+    "title": "DeleteCases",
+    "type": "object"
+   },
    "HTTPValidationError": {
     "properties": {
      "detail": {
@@ -90,12 +137,39 @@
       "minLength": 3,
       "title": "Question",
       "type": "string"
+     },
+     "sql": {
+      "anyOf": [
+       {
+        "maxLength": 5000,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Sql"
      }
     },
     "required": [
      "question"
     ],
     "title": "NewCase",
+    "type": "object"
+   },
+   "TestQueries": {
+    "description": "May a case run its own read-only test query on this database?",
+    "properties": {
+     "allowed": {
+      "title": "Allowed",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "allowed"
+    ],
+    "title": "TestQueries",
     "type": "object"
    },
    "TypedSql": {
@@ -173,6 +247,52 @@
  },
  "openapi": "3.1.0",
  "paths": {
+  "/ask-data": {
+   "post": {
+    "description": "Answer a question in plain words. The model fills in a form; code builds the SELECT.",
+    "operationId": "ask_data_ask_data_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/DataQuestion"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Ask Data Ask Data Post",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "APIKeyHeader": []
+     }
+    ],
+    "summary": "Ask Data"
+   }
+  },
   "/audit": {
    "get": {
     "description": "The newest audit lines first, for one case or for all.",
@@ -288,6 +408,18 @@
        ],
        "title": "Database"
       }
+     },
+     {
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "default": 20,
+       "maximum": 500,
+       "minimum": 1,
+       "title": "Limit",
+       "type": "integer"
+      }
      }
     ],
     "responses": {
@@ -325,7 +457,20 @@
     "summary": "List Cases"
    },
    "post": {
+    "description": "wait=false answers at once; read the case until \"working\" is false.",
     "operationId": "create_case_cases_post",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "wait",
+      "required": false,
+      "schema": {
+       "default": true,
+       "title": "Wait",
+       "type": "boolean"
+      }
+     }
+    ],
     "requestBody": {
      "content": {
       "application/json": {
@@ -366,6 +511,52 @@
      }
     ],
     "summary": "Create Case"
+   }
+  },
+  "/cases/delete": {
+   "post": {
+    "description": "Take cases off the list. Approvals and audit lines are kept.",
+    "operationId": "delete_cases_cases_delete_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/DeleteCases"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Delete Cases Cases Delete Post",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "APIKeyHeader": []
+     }
+    ],
+    "summary": "Delete Cases"
    }
   },
   "/cases/{case_id}": {
@@ -416,6 +607,7 @@
   },
   "/cases/{case_id}/approve": {
    "post": {
+    "description": "wait=false answers at once; read the case until \"working\" is false.",
     "operationId": "approve_cases__case_id__approve_post",
     "parameters": [
      {
@@ -425,6 +617,16 @@
       "schema": {
        "title": "Case Id",
        "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "wait",
+      "required": false,
+      "schema": {
+       "default": true,
+       "title": "Wait",
+       "type": "boolean"
       }
      }
     ],
@@ -550,6 +752,79 @@
      }
     ],
     "summary": "Case Report"
+   }
+  },
+  "/cases/{case_id}/stop": {
+   "post": {
+    "description": "End an investigation. A change that is running is never interrupted.",
+    "operationId": "stop_case_cases__case_id__stop_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "case_id",
+      "required": true,
+      "schema": {
+       "title": "Case Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Stop Case Cases  Case Id  Stop Post",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "APIKeyHeader": []
+     }
+    ],
+    "summary": "Stop Case"
+   }
+  },
+  "/changes": {
+   "get": {
+    "description": "Asked every few seconds by each open page, which reads again when this differs.\n\nThe lock ends by itself, and a result is saved just after its audit line. So both of\nthose are here too. Writes nothing, or every page would keep all others busy.",
+    "operationId": "changes_changes_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Changes Changes Get",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "security": [
+     {
+      "APIKeyHeader": []
+     }
+    ],
+    "summary": "Changes"
    }
   },
   "/changes/request": {
@@ -761,6 +1036,63 @@
     "summary": "Set Mode"
    }
   },
+  "/databases/{name}/test-queries": {
+   "put": {
+    "description": "Off by default outside the lab, because a test query is extra work for the database.",
+    "operationId": "set_test_queries_databases__name__test_queries_put",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "name",
+      "required": true,
+      "schema": {
+       "title": "Name",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/TestQueries"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Set Test Queries Databases  Name  Test Queries Put",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "APIKeyHeader": []
+     }
+    ],
+    "summary": "Set Test Queries"
+   }
+  },
   "/demo/lock": {
    "post": {
     "operationId": "demo_lock_demo_lock_post",
@@ -909,6 +1241,32 @@
      }
     ],
     "summary": "Demo Slow"
+   }
+  },
+  "/demo/state": {
+   "get": {
+    "description": "Is the lock demo running now? Writes nothing.",
+    "operationId": "demo_state_demo_state_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Demo State Demo State Get",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "security": [
+     {
+      "APIKeyHeader": []
+     }
+    ],
+    "summary": "Demo State"
    }
   },
   "/health": {

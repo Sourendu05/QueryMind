@@ -4,6 +4,7 @@ Two cleaners, because SQL and ordinary sentences use quotes differently.
 """
 
 import re
+from datetime import datetime
 
 # --- SQL -------------------------------------------------------------------
 # The text is read once, left to right. Each thing found is one of these four:
@@ -56,6 +57,31 @@ def remove_literals(sql: str) -> str:
     return "".join(kept).strip()
 
 
+def freeze_time(sql: str, moment: datetime) -> str:
+    """Replace now() by one fixed moment, so the same query can be repeated. Drops comments."""
+    kept = []
+    position = 0
+    while part := SQL_PARTS.search(sql, position):
+        kept.append(sql[position:part.start()])
+        position = part.end()
+        word = (part["name"] or "").lower()
+        call = re.compile(r"\s*\(\s*\)").match(sql, position)
+        qualified = sql[:part.start()].rstrip().endswith(".")
+        if part["comment"]:
+            kept.append(" ")
+            if part["comment"] == "/*":
+                position = _end_of_comment(sql, part.start())
+        elif not qualified and word in ("now", "transaction_timestamp") and call:
+            kept.append(f"'{moment.isoformat()}'::timestamptz")
+            position = call.end()
+        elif not qualified and word == "current_timestamp":
+            kept.append(f"'{moment.isoformat()}'::timestamptz")
+        else:
+            kept.append(part[0])
+    kept.append(sql[position:])
+    return "".join(kept).strip()
+
+
 # --- sentences typed by people ----------------------------------------------
 # An apostrophe inside a word (customer's) is not a quote.
 PRIVATE_PARTS = re.compile(
@@ -67,6 +93,31 @@ PRIVATE_PARTS = re.compile(
     """,
     re.VERBOSE | re.MULTILINE,
 )
+
+
+# The same things for a question about the data, where each value is still needed later:
+# whole dates and numbers such as 2026-12-31 and 5,000.50 are one value.
+ASKED_VALUES = re.compile(
+    r"""
+    (?P<email> [\w.+'-]+ @ [\w-]+ (?:\.[\w-]+)+ )
+    | (?<!\w)' (?P<single> (?:[^'\n]|'(?=\w))+ ) '(?!\w)
+    | " (?P<double> [^"\n]+ ) "
+    | (?P<date> \b\d{4}-\d\d-\d\d\b )
+    | (?P<number> (?<![\w.])-?\d+(?:,\d{3})*(?:\.\d+)?\w* | \b\d\w* )
+    """,
+    re.VERBOSE,
+)
+
+
+def hide_values(text: str) -> tuple[str, list[str]]:
+    """Replace each value by [value1], [value2] ... and return the values in that order."""
+    values = []
+
+    def hide(found: re.Match) -> str:
+        values.append(next(part for part in found.groups() if part is not None).strip())
+        return f"[value{len(values)}]"
+
+    return ASKED_VALUES.sub(hide, text), values
 
 
 def clean_text(text: str) -> str:

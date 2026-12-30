@@ -1,0 +1,46 @@
+# Serves the page, and passes /api/... on to the API. nginx fills in API_HOST at start.
+server {
+    listen 8501;
+    root /usr/share/nginx/html;
+    server_tokens off;
+
+    gzip on;
+    gzip_types text/css application/javascript application/json;
+
+    # Scripts, styles and fonts only from here; no other page may show this one in a frame.
+    # Motion writes style attributes, so inline styles are allowed.
+    add_header Content-Security-Policy "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" always;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy no-referrer always;
+    add_header Cache-Control $cache always;
+
+    location / {
+        try_files $uri /index.html;
+    }
+    # A missing file must say so, not answer with the page.
+    location /assets/ {
+        try_files $uri =404;
+    }
+
+    # The API's own documentation stays private: it is only on 127.0.0.1:8000.
+    location ~ ^/api/(docs|redoc|openapi\.json) {
+        return 404;
+    }
+    location /api/ {
+        # Docker's name server, asked again every 10 seconds: a rebuilt API has a new address.
+        resolver 127.0.0.11 valid=10s;
+        set $api http://${API_HOST}:8000;
+        rewrite ^/api(/.*)$ $1 break;
+        proxy_pass $api;
+        proxy_set_header Host $host;
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 180s;
+        client_max_body_size 64k;
+    }
+}
+
+# File names in /assets change with their content, so only those may be kept.
+map $uri $cache {
+    default no-cache;
+    ~^/assets/ "public, max-age=31536000, immutable";
+}

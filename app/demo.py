@@ -6,6 +6,7 @@ A second one (the waiter) tries to change the same row, and has to wait.
 
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 
 import psycopg
 
@@ -14,13 +15,15 @@ from app.db import connect
 from app.queries import QUERIES
 
 SQL = "UPDATE orders SET status = status WHERE id = 1"  # changes nothing
-AUTO_RELEASE = "120s"
+AUTO_RELEASE_SECONDS = 120
+AUTO_RELEASE = f"{AUTO_RELEASE_SECONDS}s"
 MAX_WAIT = "3s"  # the longest a demo button waits for someone else's lock
 
 # Only one button may work at a time, and the two connections are remembered here.
 _one_at_a_time = threading.Lock()
 _blocker = None  # the connection that holds the lock
 _waiter = None   # the thread that waits for it
+_details = {}    # their numbers, and when the lock ends by itself
 
 
 class DemoBusy(Exception):
@@ -59,15 +62,28 @@ def _wait_until_blocked(pid: int) -> None:
             time.sleep(0.1)
 
 
+def is_locked() -> bool:
+    """Read without waiting for a button that is working. Also right after an auto-release."""
+    waiter = _waiter
+    return bool(waiter and waiter.is_alive())
+
+
+def state() -> dict:
+    return {"locked": True} | _details if is_locked() else {"locked": False}
+
+
 def lock() -> dict:
-    global _blocker, _waiter
+    global _blocker, _waiter, _details
     with _one_at_a_time:
-        if _waiter and _waiter.is_alive():
+        if is_locked():
             raise DemoBusy("the lock demo is already running")
         _blocker = _start_blocker()
 
         waiting = connect("app")
         pid = waiting.info.backend_pid
+        ends = datetime.now(timezone.utc) + timedelta(seconds=AUTO_RELEASE_SECONDS)
+        _details = {"blocker_pid": _blocker.info.backend_pid, "waiter_pid": pid,
+                    "releases_at": ends}
         _waiter = threading.Thread(target=_wait_for_lock, args=(waiting,), daemon=True)
         _waiter.start()
         _wait_until_blocked(pid)
@@ -79,7 +95,7 @@ def lock() -> dict:
 def release() -> dict:
     global _blocker, _waiter
     with _one_at_a_time:
-        was_locked = bool(_waiter and _waiter.is_alive())
+        was_locked = is_locked()
         if _blocker:
             _blocker.close()  # closing undoes its change, which frees the waiter
         if _waiter:

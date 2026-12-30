@@ -33,6 +33,7 @@ def test_database():
 def fresh_start():
     """Every test starts with no index, no lock, Q1 in the statistics, no case limit."""
     main._recent_cases.clear()
+    main._recent_questions.clear()
     demo.reset()
     yield
     demo.release()

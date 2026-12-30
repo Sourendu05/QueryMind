@@ -60,7 +60,8 @@ def test_text_the_database_cannot_store_is_still_handled(bad):
 
 
 def test_too_many_new_cases_are_refused(monkeypatch):
-    monkeypatch.setattr(cases, "start_case", lambda question, **options: {})
+    saved = cases.open_case("slow")  # a real case, without the investigation
+    monkeypatch.setattr(cases, "start_case", lambda question, **options: saved)
     codes = [client.post("/cases", json={"question": "slow"}, headers=VIEWER).status_code
              for _ in range(11)]
     assert codes == [200] * 10 + [429]

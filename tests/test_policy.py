@@ -96,3 +96,13 @@ def test_a_vague_question_gets_no_index():
                      "Looking up a customer by name takes too long",
                      "The query for one day's totals is slow (query handle s1f2)"]:
         assert decide(answer(), FACTS | {"question": question}).proposal, question
+
+
+def test_an_old_transaction_is_proof_of_pressure():
+    old = {"activity": {"long_transactions": [{"pid": 7, "open_seconds": 400.0}]}}
+    pressure = no_change(diagnosis="resource_pressure")
+    assert decide(pressure, FACTS).status == "escalated"
+    decision = decide(pressure, FACTS | old)
+    assert decision.status == "completed" and "Session 7" in str(decision.next_steps)
+    young = {"activity": {"long_transactions": [{"pid": 7, "open_seconds": 90.0}]}}
+    assert decide(pressure, FACTS | young).status == "escalated"

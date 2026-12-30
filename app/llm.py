@@ -14,11 +14,13 @@ from langchain_google_genai import GoogleGenerativeAIEmbeddings
 from langchain_openai import ChatOpenAI
 from openai import APIConnectionError, InternalServerError, RateLimitError
 
+from app import running
 from app.config import get_settings
 from app.policy import Diagnosis
-from app.queries import QUERIES
+from app.queries import OWN, QUERIES
 
 TIMEOUT_SECONDS = 30
+FORM_SECONDS = 20  # with the database's 5 seconds still under the 30 of many proxies
 MAX_RETRIES = 2
 WAIT_SECONDS = 20  # before the first retry of a model call
 
@@ -29,7 +31,7 @@ PRICES = {"cc/claude-haiku-5-5": (0.10, 0.50)}
 
 SYSTEM_PROMPT = """You investigate problems reported about a PostgreSQL database.
 Choose the tools yourself, read their results, and decide what to look at next. You have at
-most 8 tool calls. Then call Diagnosis. Each of your turns is slow and costly: in one turn,
+most 10 tool calls. Then call Diagnosis. Each of your turns is slow and costly: in one turn,
 call every tool that does not depend on another's result.
 
 Rules:
@@ -40,8 +42,18 @@ Rules:
 - slow_query: only if a query you saw does the thing the user describes. Give its handle in
   query_handle. To suggest an index, first test it with try_index, and give table and
   columns only if the dry run made the query clearly cheaper. Otherwise leave them empty.
+- If get_top_queries does not list the query the user means, do not give up: call
+  describe_tables, then describe the query with make_test_query. Do the same if it is listed
+  with can_be_measured = false and an index could help: only a measured fix can be approved.
+  If the user pasted a query, start with explain_query on the handle own instead.
+  Then use the handle own in try_index and in query_handle. If you built the query yourself, say
+  so in your answer, with the conditions you assumed.
+- If a tested index is not clearly cheaper, test one more: put the other columns the query reads
+  after the filtered one, so that the table itself need not be read.
+- [value1], [value2] ... and ? stand for values that were hidden from you.
 - lock_wait: only if find_blockers lists blocked sessions. Name both PIDs.
-- resource_pressure: only if the facts show it, such as connections near the limit.
+- resource_pressure: only if the facts show it: connections near the limit, or a transaction
+  in get_activity that has been open for more than 5 minutes.
 - stale_statistics: a table has many dead rows or many changes since it was analyzed.
 - broken_index: get_index_usage lists an index with valid = false.
 - not_a_database_problem: the complaint is not about the database (for example logins or
@@ -52,6 +64,28 @@ Rules:
   put the doc_id you used in runbook_ids."""
 
 
+def _chat_model(timeout: int) -> ChatOpenAI:
+    settings = get_settings()
+    # Without an address the client would send the data to OpenAI.
+    if not settings.llm_base_url or not settings.llm_api_key.get_secret_value():
+        raise ValueError("set LLM_BASE_URL and LLM_API_KEY in .env")
+    return ChatOpenAI(  # any provider with an OpenAI-style API; no temperature: Claude rejects it
+        model=settings.llm_model,
+        base_url=settings.llm_base_url,
+        api_key=settings.llm_api_key,
+        timeout=timeout,
+        max_retries=0,  # no hidden retries: next_step does the waiting
+    )
+
+
+def fill_form(messages: list, form: type) -> AIMessage:
+    """Ask once for a filled-in form. No retry: a person is waiting for the page."""
+    if get_settings().llm_provider == "fake":
+        return _fake_form(messages, form)
+    chooser = _chat_model(FORM_SECONDS).bind_tools([form], tool_choice=form.__name__)
+    return chooser.invoke(messages)
+
+
 def next_step(messages: list, tools: list[dict], finish_only: bool,
               deadline: float = math.inf) -> AIMessage:
     """Ask the model what to do next: call tools, or give its Diagnosis.
@@ -59,19 +93,9 @@ def next_step(messages: list, tools: list[dict], finish_only: bool,
     With finish_only, the only thing it can do is give the Diagnosis.
     No retry is waited for past the deadline (a time.monotonic() value).
     """
-    settings = get_settings()
-    if settings.llm_provider == "fake":
+    if get_settings().llm_provider == "fake":
         return _fake_step(messages, finish_only)
-    # Without an address the client would send the data to OpenAI.
-    if not settings.llm_base_url or not settings.llm_api_key.get_secret_value():
-        raise ValueError("set LLM_BASE_URL and LLM_API_KEY in .env")
-    model = ChatOpenAI(  # any provider with an OpenAI-style API; no temperature: Claude rejects it
-        model=settings.llm_model,
-        base_url=settings.llm_base_url,
-        api_key=settings.llm_api_key,
-        timeout=TIMEOUT_SECONDS,
-        max_retries=0,  # no hidden retries: the loop below does the waiting
-    )
+    model = _chat_model(TIMEOUT_SECONDS)
     offered = [Diagnosis] if finish_only else [*tools, Diagnosis]
     # "any": the model must answer with a tool call, never with free text. For the last turn
     # the tool is named, because some providers then offer "any" other tool it has heard of.
@@ -84,7 +108,7 @@ def next_step(messages: list, tools: list[dict], finish_only: bool,
             wait = WAIT_SECONDS * (attempt + 1)
             if attempt == MAX_RETRIES or time.monotonic() + wait > deadline:
                 raise
-            time.sleep(wait)
+            running.pause(wait)
 
 
 def usage_of(reply: AIMessage) -> dict:
@@ -161,6 +185,9 @@ def _fake_step(messages: list, finish_only: bool) -> AIMessage:
             wanted = query_id
     found = [row for row in results.get("get_top_queries", {}).get("data") or []
              if row["query_id"] == wanted]
+    own = _fake_own_query(question, results, need)
+    if own:
+        return own
     if "disk" in question or not found:
         return _finish("unknown", results)
 
@@ -174,6 +201,59 @@ def _fake_step(messages: list, finish_only: bool) -> AIMessage:
         return _call("search_runbooks", {"question": "query is slow"})
     tested = results.get("try_index", {}).get("status") == "ok"
     return _finish("slow_query", results, query_handle=handle, **(index if tested else {}))
+
+
+def _fake_own_query(question: str, results: dict, need) -> AIMessage | None:
+    """A pasted query, or one of two that no demo button makes. None: something else."""
+    pasted = "its handle is own" in question
+    column = "created_at"
+    if pasted:
+        first, arguments = "explain_query", {"handle": OWN}
+        found = re.search(r"where\s+(\w+)", question)
+        column = found[1] if found else column
+    elif "per status" in question:
+        first, form = "make_test_query", {
+            "aggregate": "count", "group_by": ["orders.status"], "filters": [
+                {"column": "orders.created_at", "operator": "within_last", "value": "[value1]",
+                 "unit": "day"}]}
+    elif "with a total of" in question:
+        column = "total_amount"
+        first, form = "make_test_query", {"filters": [
+            {"column": "orders.total_amount", "operator": "=", "value": "[value1]"}]}
+    else:
+        return None
+    if not pasted:
+        arguments = {"form": {"table": "orders"} | form}
+    if need(first):
+        return _call(first, arguments)
+    index = {"table": "orders", "columns": [column]}
+    if results.get(first, {}).get("status") == "ok" and need("try_index"):
+        return _call("try_index", {"handle": OWN} | index)
+    if need("search_runbooks"):
+        return _call("search_runbooks", {"question": "query is slow"})
+    tested = results.get("try_index", {}).get("data") or {}
+    return _finish("slow_query", results, query_handle=OWN,
+                   **(index if tested.get("cheaper_percent", 0) >= 30 else {}))
+
+
+def _fake_form(messages: list, form: type) -> AIMessage:
+    """Knows a few questions about the lab's orders. Used by the tests."""
+    question = json.loads(messages[1].content)["question"].lower()
+    values: dict = {"result": "cannot_answer", "reason": "the offline model knows only orders"}
+    if "order" in question:
+        values = {"result": "query", "table": "orders"}
+        if "how many" in question:
+            values["aggregate"] = "count"
+        if "per status" in question:
+            values |= {"group_by": ["orders.status"], "order_by": "aggregate",
+                       "descending": True}
+        if "customer [value1]" in question:
+            values["filters"] = [{"column": "orders.customer_id", "operator": "=",
+                                  "value": "[value1]"}]
+        if "last [value1] days" in question:
+            values["filters"] = [{"column": "orders.created_at", "operator": "within_last",
+                                  "value": "[value1]", "unit": "day"}]
+    return _call(form.__name__, values)
 
 
 # --- embeddings (text turned into numbers, for runbook search) ---------------
@@ -213,7 +293,7 @@ def _embed(prefix: str, text: str) -> list[float]:
             # Only "429 too many requests" is worth trying again, after 5s then 10s.
             if "429" not in str(error) or attempt == MAX_RETRIES:
                 raise
-            time.sleep(5 * (attempt + 1))
+            running.pause(5 * (attempt + 1))
 
 
 def _fake_embedding(text: str, size: int) -> list[float]:

@@ -67,10 +67,9 @@ def _warnings(row: dict) -> list[str]:
 
 def check(name: str) -> dict:
     """Connect once and describe the database. Never raises."""
-    other = None if name == LAB else get_other_databases().get(name)
     row = {"name": name, "can_change": modes.can_change(name),
            "connected": False, "ms": None, "problem": None, "warnings": [],
-           "sql_box": name == LAB or bool(getattr(other, "reader_user", ""))}
+           "sql_box": modes.has_reader(name)}
     start = time.perf_counter()
     try:
         with using(name), connect("monitor", autocommit=True, retries=0,

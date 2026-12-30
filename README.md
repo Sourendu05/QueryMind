@@ -43,19 +43,47 @@ docker compose exec api python -m app.rag ingest
 ## Use
 
 Open `http://localhost:8501` and sign in with a key from `.env`. The approver key can do
-everything; the viewer key can look and create cases.
+everything; the viewer key can look, create cases, stop them and ask about the data.
 
-1. **Investigate:** describe the symptom. Read the answer, every step the agent took, the
-   plan and the runbooks. Earlier cases are listed below the button.
-2. **Proposal:** read the exact SQL and the dry run, then Approve or Reject (approver).
-   Approve within 10 minutes of the proposal; after that, investigate again.
-3. **Results:** compare the time before and after, and download the incident report. If the
-   change did not help enough, the agent looks again in a follow-up case.
-4. **Demo controls:** make a lock wait, make another query slow, reset, and type your own
-   SQL (SELECT only).
-5. **Audit and metrics:** who did what, tool times, errors, tokens and cost.
+1. **Case:** describe the symptom and watch each step of the agent. The answer comes first.
+   If there is a fix, read the exact SQL, the risk and how to undo it, then Approve or Reject
+   (approver) within 10 minutes. After approval the same page compares the time before and
+   after. **Show evidence** opens the plan, statistics and runbooks. Earlier cases are listed
+   beside it. If the change did not help enough, the agent looks again in a follow-up case.
+   If you have the slow query, open **Paste the slow query**; it needs real values.
+   **Stop** ends an investigation: a model call that is already running may finish, but its
+   answer is not used. A fix that is already running is never stopped halfway.
+   The approver can delete cases: one, several (**Select**) or all finished ones of a database.
+   A deleted case leaves the list and can't be opened; its audit lines, approvals and costs stay.
+2. **Databases:** which ones are connected, and what the agent may do on each.
+3. **Demo:** make a lock wait, make a query slow, reset, and **ask your data** (below).
+4. **Audit:** totals, who did what in plain words, and the database right now.
 
-**Choose the database** in the menu on the left. **Databases** shows which ones are connected.
+**Ask your data** takes a question in plain English or a `SELECT`. A `SELECT` runs as typed,
+without the AI model. For a question, the model only fills in a form (table, columns, filters,
+total, order); code checks every name and builds the `SELECT`, and the page shows it with
+"Understood as". It can join two linked tables, filter, count, add up and sort. It can't do
+totals per day or month, "customers without orders" or percentages, and says so. Write dates as
+`2026-12-31`, and put names in quotes: quoted text, numbers and emails are hidden from the
+model. At most 10 questions a minute.
+
+**A query that was never recorded.** The agent first looks in the database's own statistics. If the
+query you mean is not there, it describes the query in a form, and code builds a **test query**. A
+pasted query is used as it is. The test query runs on the read-only login, for at most 5 seconds at a
+time, and is timed again after an approved fix. The page shows it above Approve, with what the agent
+assumed. A fix proved this way always waits for a person, also in Auto mode. The AI model never sees its values. They are saved with the case and erased when the case is
+deleted. On other databases test queries are off until an approver allows them.
+
+**Open pages stay up to date.** Every 4 seconds each visible page asks if anything changed, and
+reads its data again only then. The databases are checked when you open or return to the page
+after 30 seconds, and every minute on the Databases page.
+
+**Choose the database** in the menu at the top. Refreshing the page signs you out, because
+the key is never saved. Only the light or dark theme is remembered.
+
+**How the page is built:** React and TypeScript in [ui/src](ui/src). Docker builds it, so you
+need no Node on your computer. nginx serves the files and passes `/api/...` on to the API.
+After a change: `docker compose up -d --build ui`.
 
 The same actions are available as an API at `http://localhost:8000/docs`.
 
@@ -80,8 +108,12 @@ The agent also works on other PostgreSQL databases, on this computer or far away
 | **Auto** | It fixes problems without asking, under a permission given in advance |
 
 An Auto permission lists the kinds of fixes, a limit per day and an end date. **Stop Auto
-now** in the menu on the left ends all of them. A fix that does not help switches Auto off
+now** at the top of the page ends all of them. A fix that does not help switches Auto off
 on that database. `shopdb` always asks, and only gets indexes.
+
+**Allow test queries** on the same page lets a case run its own `SELECT` there, about 40 short runs
+for each fix. It needs the login for **Ask your data**. Without it, such a query is only planned, and
+an index for it is only advice.
 
 | Problem | Fix |
 | --- | --- |
@@ -89,7 +121,7 @@ on that database. `shopdb` always asks, and only gets indexes.
 | Old statistics | `ANALYZE` |
 | Many dead rows | `VACUUM (ANALYZE)` |
 | Broken index | `REINDEX INDEX CONCURRENTLY` |
-| Lock wait, too many connections, slow server | None: it explains, a person acts |
+| Lock wait, too many connections, an old open transaction, slow server | None: it explains, a person acts |
 
 It never deletes anything and never ends a session. There is no notification yet: look at the
 list of cases. Get your trainer's agreement before showing Auto; the handbook asks for
@@ -133,7 +165,7 @@ docker compose exec inventory bash /opt/setup/plant.sh traffic 300
    DB_CRM_PASSWORD=
    ```
 
-   For the SQL box, also set `DB_CRM_READER_USER` and `DB_CRM_READER_PASSWORD`.
+   For **Ask your data** and test queries, also set `DB_CRM_READER_USER` and `DB_CRM_READER_PASSWORD`.
    For Ask and Auto, also set `DB_CRM_CHANGE_USER=querymind_change` and
    `DB_CRM_CHANGE_PASSWORD`.
 3. Run `docker compose up -d api`, then open the **Databases** page.
@@ -154,7 +186,7 @@ docker compose exec inventory bash /opt/setup/plant.sh traffic 300
 - **Direct address:** use the database itself, not a connection pooler. The app sets read-only
   mode and time limits for each session, which a pooler can drop.
 - **Privacy:** the names of tables, columns, databases and logins, index definitions and query
-  text without its values go to the AI model. Use made-up data, or get written permission first.
+  text without its values go to the AI model, and so do questions about the data. Use made-up data, or get written permission first.
 
 ## Scorecard
 
@@ -292,19 +324,36 @@ Tests use an offline fake model and keep their records in `agentdb_test`. They s
 the real `shopdb`: each run removes the demo index, clears the query statistics and
 ends a running lock demo.
 
+The browser tests click through the real page in Chromium, against a second API with the
+offline model and made-up keys. Run them after the tests above, not at the same time. The
+first run downloads a large image. The last line removes that second API again:
+
+```powershell
+docker compose --profile test up -d --build test-ui
+docker compose run --rm --build browser-tests
+docker compose --profile test rm -sf test-ui test-api
+```
+
 ## Limits
 
 - One shared approver key, so the audit shows "approver", not a person.
 - The role that creates the index must own the tables, so the database alone does not stop
   it from emptying them. The protection is that the code runs one fixed statement.
-- At most 10 new cases per minute.
+- At most 10 new cases and 10 questions about the data per minute.
+- The Activity list searches only the lines it has loaded, at most the newest 500.
 - On `shopdb` the only change is a B-tree index on `orders` or `customers`.
 - Elsewhere: four kinds of fixes, tables up to 2 GB, only in the `public` schema.
-- Outside `shopdb` an index is proved by the run times of the application's own query. Its
-  results are not compared, because the app does not run that query.
+- Outside `shopdb` an index for a recorded query is proved by the run times of the application's own
+  query. Its results are not compared, because the app does not run that query.
+- A test query slower than 5 seconds, or one that takes rows without sorting them, gets advice only.
+- A test query is the agent's version of what you described. Read it before you approve, or paste the
+  real one.
 - The model can be wrong; see the scorecard for how often.
-- The token and cost figures count the agent's model calls, not runbook search.
-- The SQL box shows at most 100 rows and about 1 MB. One gigantic value can still make the
+- The token and cost figures count the agent's calls and the questions, not runbook search.
+- A question can be understood wrongly. Read "Understood as" before you trust the number.
+- **Ask your data** shows at most 100 rows and about 1 MB. One gigantic value can still make the
   API container restart, because its memory is limited to 512 MB.
+- The web page passes every API address on, except the API's own documentation. The access
+  keys are the protection, so use long random ones on a server.
 - On AWS, HTTPS ends at CloudFront. It reaches the server over plain HTTP, so keep the data
   made up.

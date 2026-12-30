@@ -7,6 +7,8 @@ auto    run the fix without asking, under a permission an approver gave in advan
 
 The lab (shopdb) is always "ask", and only for an index. The model never sees or sets
 any of this.
+
+Apart from the mode, an approver can allow test queries (app/testquery.py) on a database.
 """
 
 import uuid
@@ -28,15 +30,22 @@ def can_change(database: str) -> bool:
     return database == LAB or bool(getattr(other, "change_user", ""))
 
 
+def has_reader(database: str) -> bool:
+    """Is there a login for questions about the data? It also runs test queries."""
+    other = get_other_databases().get(database)
+    return database == LAB or bool(getattr(other, "reader_user", ""))
+
+
 def get(database: str) -> dict:
     """The mode now. A permission that has ended counts as "ask"."""
     if database == LAB:
         return {"mode": "ask", "actions": ["create_index"], "daily_limit": None,
-                "expires_at": None, "permission_id": None, "note": None, "used_today": 0}
+                "expires_at": None, "permission_id": None, "note": None, "used_today": 0,
+                "test_queries": True}
     with connect("agent") as conn:
         cursor = conn.cursor(row_factory=dict_row)
         row = cursor.execute(
-            "SELECT mode, actions, daily_limit, expires_at, permission_id, note,"
+            "SELECT mode, actions, daily_limit, expires_at, permission_id, note, test_queries,"
             " mode = 'auto' AND expires_at <= now() AS ended,"
             " (SELECT count(*) FROM approvals a WHERE a.database = modes.database"
             "   AND a.permission_id IS NOT NULL"
@@ -44,7 +53,9 @@ def get(database: str) -> dict:
             " FROM modes WHERE database = %s", (database,)).fetchone()
     if row is None:
         return {"mode": "watch", "actions": [], "daily_limit": None, "expires_at": None,
-                "permission_id": None, "note": None, "used_today": 0}
+                "permission_id": None, "note": None, "used_today": 0, "test_queries": False}
+    if not has_reader(database):  # the login was removed from .env
+        row["test_queries"] = False
     if row.pop("ended"):
         row |= {"mode": "ask", "permission_id": None, "note": "the Auto permission has ended"}
     if not can_change(database):  # the login was removed from .env
@@ -101,6 +112,22 @@ def set_mode(database: str, mode: str, actions: list[str] | None = None,
     audit(None, f"mode:{mode}", {"database": database, "actions": actions,
                                  "daily_limit": daily_limit, "days": days,
                                  "permission": permission, "note": note}, actor=actor)
+    return get(database)
+
+
+def allow_test_queries(database: str, allowed: bool) -> dict:
+    """May a case run its own read-only test query here? Raises ValueError with the reason."""
+    if database == LAB:
+        raise ValueError("the lab always allows test queries")
+    if allowed and not has_reader(database):
+        raise ValueError("this database has no login for reading its data; see the README")
+    with connect("agent") as conn:
+        conn.execute(
+            "INSERT INTO modes (database, mode, test_queries) VALUES (%s, 'watch', %s)"
+            " ON CONFLICT (database) DO UPDATE SET test_queries = excluded.test_queries,"
+            " changed_at = now()", (database, allowed))
+    audit(None, f"test_queries:{'on' if allowed else 'off'}", {"database": database},
+          actor="approver")
     return get(database)
 
 

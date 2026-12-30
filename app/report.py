@@ -40,6 +40,9 @@ def build(case: dict) -> str:
     section("What was looked at, in order",
             [f"{s['step']}. [{s['by']}] {s['tool']} {s['arguments']} -> {s['status']}"
              for s in view["trace"] or []])
+    section("The case's own test query (values hidden)",
+            [view["own_query"], *(view["assumed"] or [])]
+            if view["own_query"] else [])
     proposal = view["proposal"]
     if proposal:
         section("Proposed change", [
@@ -57,7 +60,8 @@ def build(case: dict) -> str:
         section("Measured result", [
             f"Median before: {before['median_ms']} ms", f"Median after: {after['median_ms']} ms",
             f"Faster by: {execution['improvement_percent']}%",
-            f"Same results: {execution['same_results']}"])
+            "Same results: " + ("not compared, the data changed" if execution["same_results"] is None
+                                else str(execution["same_results"]))])
     section("Runbooks cited", [f"{r['doc_id']} version {r['version']}"
                                for r in view["runbooks"] or []
                                if r["doc_id"] in diagnosis.get("runbook_ids", [])])
