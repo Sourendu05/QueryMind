@@ -66,7 +66,7 @@ def test_a_rate_limit_is_waited_out_at_most_twice(monkeypatch):
     assert len(tries) == 1 and waits == [20, 40]
 
 
-def test_an_unreadable_reply_is_still_counted(monkeypatch):
+def test_an_unreadable_reply_is_asked_for_once_more_and_counted(monkeypatch):
     use_custom_provider(monkeypatch)
     monkeypatch.setattr(llm, "ChatOpenAI", TalkingModel)
 
@@ -74,7 +74,25 @@ def test_an_unreadable_reply_is_still_counted(monkeypatch):
     assert case["status"] == "escalated" and case["proposal"] is None
     assert "model: the reply could not be read" in case["decision"]["reasons"]
     calls = [line for line in audit_lines(case["case_id"]) if line["event"] == "model_call"]
-    assert [call["detail"]["input_tokens"] for call in calls] == [1200]
+    assert [call["detail"]["input_tokens"] for call in calls] == [1200, 1200]
+
+
+@pytest.mark.parametrize("bad", [
+    AIMessage(content="It is slow."),
+    AIMessage(content="", tool_calls=[
+        {"name": "Diagnosis", "args": {"diagnosis": "slow"}, "id": "1"}]),
+])
+def test_one_unreadable_reply_does_not_end_the_case(monkeypatch, bad):
+    replies, shown, real = [bad], [], llm.next_step
+
+    def next_step(messages, *rest):
+        shown.append(str(messages[-1].content))
+        return replies.pop() if replies else real(messages, *rest)
+
+    monkeypatch.setattr(llm, "next_step", next_step)
+    case = new_case()
+    assert case["status"] == "awaiting_approval" and case["proposal"]
+    assert "could not be read" in shown[1]
 
 
 @pytest.mark.parametrize("name", ["LLM_BASE_URL", "LLM_API_KEY"])

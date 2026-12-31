@@ -74,6 +74,12 @@ def test_the_model_sees_no_value_no_row_and_no_other_table(model):
     assert schema["links"] == ["orders(customer_id) -> customers(id)"]
 
 
+def test_the_model_is_told_which_hidden_values_are_numbers(model):
+    shown = model(table="orders", aggregate="count")
+    post("Orders of 'Asha Rao', customer 4242")
+    assert json.loads(shown[0])["numbers"] == ["[value2]"] and "4242" not in shown[0]
+
+
 def test_values_keep_their_order_and_form():
     text, values = hide_values("a customer's 3 \"big\" orders, -7 or 10-20 on 2026-12-31.")
     assert text == ("a customer's [value1] [value2] orders, [value3] or [value4]-[value5] "

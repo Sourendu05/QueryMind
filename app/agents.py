@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from typing import TypedDict
 
 import psycopg
-from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 from mcp import Client
@@ -208,6 +208,20 @@ def _lock_for_model(facts: dict) -> str:
             + json.dumps(seen["rows"], default=str)[:MAX_RESULT_CHARS])
 
 
+def _read_answer(reply: AIMessage) -> tuple[Diagnosis | None, str | None]:
+    """The diagnosis in a reply, if it has one, and what is wrong with the reply, if anything."""
+    if not reply.tool_calls:
+        return None, "it called no tool"
+    finish = next((c for c in reply.tool_calls if c["name"] == "Diagnosis"), None)
+    if not finish:
+        return None, None
+    try:
+        return Diagnosis(**finish["args"]), None
+    except ValidationError as error:
+        return None, "; ".join(f"{'.'.join(map(str, part['loc']))}: {part['msg']}"
+                               for part in error.errors())
+
+
 def _look_around(state: State, spent: dict) -> Diagnosis | None:
     """The model chooses tools until it has an answer. Raises Stopped if a person stops it."""
     case_id, facts = state["case_id"], state["facts"]
@@ -217,9 +231,10 @@ def _look_around(state: State, spent: dict) -> Diagnosis | None:
                              + _lock_for_model(facts))]
     deadline = time.monotonic() + MAX_SECONDS
     calls = 0
+    asked_again = False
 
-    for turn in range(MAX_TOOL_CALLS + 1):
-        finish_only = (calls >= MAX_TOOL_CALLS or turn == MAX_TOOL_CALLS
+    for turn in range(MAX_TOOL_CALLS + 2):  # one for the answer, one to ask again
+        finish_only = (calls >= MAX_TOOL_CALLS or turn >= MAX_TOOL_CALLS
                        or time.monotonic() > deadline)
         running.check()
         try:
@@ -238,18 +253,20 @@ def _look_around(state: State, spent: dict) -> Diagnosis | None:
             spent[key] = None if unknown else spent[key] + used[key]
         spent["model"] = used["model"]
         running.check()  # stopped while the model was thinking: its answer is not used
-        messages.append(reply)
 
-        finish = next((c for c in reply.tool_calls if c["name"] == "Diagnosis"), None)
-        if finish:
-            try:
-                return Diagnosis(**finish["args"])
-            except ValidationError:
+        diagnosis, problem = _read_answer(reply)
+        if diagnosis:
+            return diagnosis
+        if problem:
+            if asked_again:
                 note_missing(facts, "model: the reply could not be read")
                 return None
-        if not reply.tool_calls:
-            note_missing(facts, "model: the reply could not be read")
-            return None
+            asked_again = True
+            # The bad reply is left out: a provider refuses a tool call without a result.
+            messages.append(HumanMessage(f"Your last reply could not be read ({problem}). "
+                                         "Call a tool, or give your Diagnosis again."))
+            continue
+        messages.append(reply)
 
         for call in reply.tool_calls:
             if calls < MAX_TOOL_CALLS:

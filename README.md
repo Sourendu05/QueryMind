@@ -564,7 +564,12 @@ sudo systemctl daemon-reload
 sudo systemctl restart ssh.socket
 ```
 
-This signs in, and shows the server's Grafana at `http://localhost:3001` while it stays open:
+**Grafana on the server's own address:** add who may open it to `infra/terraform.tfvars`, for example
+`grafana_from = ["203.0.113.10/32"]`, and run `terraform -chdir=infra apply`. Then open
+`http://SERVER-ADDRESS:3000`. This is plain HTTP, so the password travels unencrypted.
+`["0.0.0.0/0"]` opens it to the whole internet; use that only for a demo.
+
+**Or through SSH, encrypted:** this signs in, and shows Grafana at `http://localhost:3001` while it stays open:
 
 ```powershell
 ssh -i "$HOME\.ssh\querymind.pem" -p 2222 -L 3001:localhost:3000 ubuntu@SERVER-ADDRESS

@@ -23,6 +23,11 @@ variable "existing_instance_profile" { default = "" }
 # Names the role, firewall and settings path. Change it if a colleague deploys this
 # project in the same account.
 variable "name" { default = "querymind" }
+# Who may open Grafana on port 3000. It is plain HTTP; ["0.0.0.0/0"] means the whole internet.
+variable "grafana_from" {
+  type    = list(string)
+  default = []
+}
 
 provider "aws" {
   region = var.region
@@ -38,7 +43,8 @@ data "aws_ec2_managed_prefix_list" "cloudfront" {
 data "aws_cloudfront_cache_policy" "off" { name = "Managed-CachingDisabled" }
 data "aws_cloudfront_origin_request_policy" "all" { name = "Managed-AllViewer" }
 
-# Only CloudFront may reach port 80, and only your own address (my_ip) may use SSH.
+# Only CloudFront may reach port 80, only your own address (my_ip) may use SSH, and only
+# grafana_from may open Grafana.
 resource "aws_security_group" "app" {
   name   = var.name
   vpc_id = var.vpc_id
@@ -55,6 +61,15 @@ resource "aws_security_group" "app" {
       to_port     = 2222
       protocol    = "tcp"
       cidr_blocks = ["${var.my_ip}/32"]
+    }
+  }
+  dynamic "ingress" {
+    for_each = length(var.grafana_from) == 0 ? [] : [1]
+    content {
+      from_port   = 3000
+      to_port     = 3000
+      protocol    = "tcp"
+      cidr_blocks = var.grafana_from
     }
   }
   egress {

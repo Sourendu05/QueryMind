@@ -138,7 +138,7 @@ services:
       GF_ANALYTICS_REPORTING_ENABLED: "false"
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
       GF_PLUGINS_PREINSTALL_DISABLED: "true"
-    ports: ["127.0.0.1:3000:3000"]
+    ports: ["${GRAFANA_BIND:-127.0.0.1:3000}:3000"]
     depends_on: [prometheus]
     restart: unless-stopped
 
